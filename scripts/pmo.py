@@ -17,8 +17,14 @@ import os
 import pathlib
 import shutil
 import sys
+import threading
 import time
 import uuid
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -55,162 +61,18 @@ def _resolve_isolation_driver(
     return isolation_driver
 
 
-def _is_pid_alive_int(pid: int) -> Optional[bool]:
-    """Return True if alive, False if dead, or None if indeterminate (never treat unknown as dead)."""
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        try:
-            import ctypes
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            h = k32.OpenProcess(0x1000, False, int(pid))
-            if not h:
-                err = ctypes.get_last_error()
-                if err == 5:  # ERROR_ACCESS_DENIED: process exists
-                    return True
-                if err == 87:  # ERROR_INVALID_PARAMETER: process does not exist
-                    return False
-                return None
-            try:
-                code = ctypes.c_ulong()
-                ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
-                if not ok:
-                    return None
-                return code.value == 259  # STILL_ACTIVE
-            finally:
-                k32.CloseHandle(h)
-        except Exception:
-            return None
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return None
+_INPROC_LOCK_GUARD = threading.Lock()
+_INPROC_LOCKS: Dict[str, threading.Lock] = {}
 
 
-@contextlib.contextmanager
-def _reclaim_guard_lock(task_dir: pathlib.Path, reclaim_stale_sec: float = 30.0) -> Iterator[bool]:
-    """Serialize stale-lock reclaimers with a dedicated exclusive reclaim mutex."""
-    reclaim_path = task_dir / ".pmo.reclaim.lock"
-    acquired = False
-    for attempt in range(2):
-        try:
-            fd = os.open(str(reclaim_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
-            try:
-                os.write(fd, f"pid={os.getpid()} ts={_utc_now()}\n".encode("utf-8"))
-            finally:
-                os.close(fd)
-            acquired = True
-            break
-        except FileExistsError:
-            if attempt == 0:
-                try:
-                    raw = reclaim_path.read_text(encoding="utf-8", errors="ignore").strip()
-                    rec_pid: Optional[int] = None
-                    for tok in raw.split():
-                        if tok.startswith("pid="):
-                            try:
-                                rec_pid = int(tok.split("=", 1)[1])
-                            except ValueError:
-                                pass
-                    rec_alive = _is_pid_alive_int(rec_pid) if rec_pid is not None else None
-                    age = time.time() - reclaim_path.stat().st_mtime
-                    if rec_alive is False or (rec_alive is None and age >= reclaim_stale_sec):
-                        reclaim_path.unlink(missing_ok=True)
-                        continue
-                except OSError:
-                    pass
-            break
-        except OSError:
-            break
-    try:
-        yield acquired
-    finally:
-        if acquired:
-            for _ in range(10):
-                try:
-                    reclaim_path.unlink(missing_ok=True)
-                    break
-                except PermissionError:
-                    time.sleep(0.005)
-                except OSError:
-                    break
-
-
-def _try_reclaim_stale_lock(lock_path: pathlib.Path, stale_after_sec: float) -> bool:
-    """Reclaim .pmo.lock ONLY under reclaim guard mutex after verifying identical token/holder state."""
-    with _reclaim_guard_lock(lock_path.parent) as guard_ok:
-        if not guard_ok:
-            return False
-        try:
-            st_before = os.stat(lock_path)
-            raw = lock_path.read_text(encoding="utf-8", errors="ignore").strip()
-        except OSError:
-            return False
-
-        pid_val: Optional[int] = None
-        ts_dt: Optional[datetime] = None
-        for tok in raw.split():
-            if tok.startswith("pid="):
-                try:
-                    pid_val = int(tok.split("=", 1)[1])
-                except ValueError:
-                    pass
-            elif tok.startswith("ts="):
-                try:
-                    ts_dt = datetime.fromisoformat(tok.split("=", 1)[1].replace("Z", "+00:00"))
-                except ValueError:
-                    pass
-
-        should_reclaim = False
-        age = max(0.0, time.time() - st_before.st_mtime)
-        if pid_val is not None:
-            alive = _is_pid_alive_int(pid_val)
-            if alive is True:
-                return False
-            if alive is False:
-                should_reclaim = True
-            elif ts_dt is not None:
-                if (datetime.now(timezone.utc) - ts_dt).total_seconds() >= stale_after_sec:
-                    should_reclaim = True
-            elif age >= stale_after_sec:
-                should_reclaim = True
-        else:
-            if age >= stale_after_sec or (not raw and age >= 1.0):
-                should_reclaim = True
-
-        if not should_reclaim:
-            return False
-
-        # Re-verify object identity & content immediately before moving
-        try:
-            st_check = os.stat(lock_path)
-            raw_check = lock_path.read_text(encoding="utf-8", errors="ignore").strip()
-            if raw_check != raw:
-                return False
-            if st_before.st_ino and st_check.st_ino and st_check.st_ino != st_before.st_ino:
-                return False
-        except OSError:
-            return False
-
-        stale_tmp = lock_path.parent / f".pmo.lock.stale.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-        try:
-            os.replace(lock_path, stale_tmp)
-            for _ in range(10):
-                try:
-                    stale_tmp.unlink(missing_ok=True)
-                    break
-                except PermissionError:
-                    time.sleep(0.005)
-                except OSError:
-                    break
-            return True
-        except OSError:
-            return False
+def _get_inproc_lock(lock_path: pathlib.Path) -> threading.Lock:
+    key = str(lock_path.resolve())
+    with _INPROC_LOCK_GUARD:
+        lk = _INPROC_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _INPROC_LOCKS[key] = lk
+        return lk
 
 
 def _utc_now() -> str:
@@ -244,71 +106,68 @@ def atomic_write_text(path: pathlib.Path, content: str) -> None:
         pass
 
 
-def _unlink_owned_lock(lock_path: pathlib.Path, lock_token: str) -> None:
-    """Release .pmo.lock ONLY if it still contains this holder's lock_token."""
-    expected_marker = f"token={lock_token}"
-    for _ in range(10):
-        try:
-            if not lock_path.exists():
-                break
-            cur = lock_path.read_text(encoding="utf-8", errors="ignore")
-            if expected_marker not in cur.split():
-                break
-            lock_path.unlink(missing_ok=True)
-            break
-        except PermissionError:
-            time.sleep(0.005)
-        except OSError:
-            break
-
-
 @contextlib.contextmanager
 def pmo_lock(task_dir: pathlib.Path, timeout_sec: float = 10.0, stale_after_sec: float = 300.0) -> Iterator[pathlib.Path]:
-    """Cross-platform exclusive lock on .agents/.tasks/<task_id>/.pmo.lock with token-verified release."""
+    """Cross-platform OS kernel exclusive lock (flock / msvcrt.locking) + in-process mutex on .pmo.lock."""
+    del stale_after_sec  # OS kernel releases file locks immediately upon holder crash/exit
     task_dir.mkdir(parents=True, exist_ok=True)
     lock_path = task_dir / ".pmo.lock"
-    start = time.monotonic()
-    deadline = start + timeout_sec
-    last_stale_check = start
-    stale_check_interval = min(0.1, max(0.02, timeout_sec * 0.25))
-    lock_token = uuid.uuid4().hex
+    deadline = time.monotonic() + timeout_sec
+    inproc_lk = _get_inproc_lock(lock_path)
+
+    while not inproc_lk.acquire(blocking=False):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out acquiring {lock_path}")
+        time.sleep(0.01)
+
     fd: Optional[int] = None
-    while True:
+    os_locked = False
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+        while True:
+            try:
+                if os.name == "nt":
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os_locked = True
+                break
+            except (BlockingIOError, OSError):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out acquiring {lock_path}")
+                time.sleep(0.015)
+
+        # Write owner diagnostic metadata while keeping byte 0 stably locked on Windows/POSIX
+        meta = f"L pid={os.getpid()} ts={_utc_now()}\n".encode("utf-8")
+        if os.name != "nt":
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, meta)
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, meta)
+            os.ftruncate(fd, len(meta))
+
+        yield lock_path
+    finally:
         try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
-            os.write(fd, f"pid={os.getpid()} token={lock_token} ts={_utc_now()}\n".encode("utf-8"))
-            os.close(fd)
-            fd = None
-            break
-        except FileExistsError:
-            now = time.monotonic()
-            if now - last_stale_check >= stale_check_interval:
-                last_stale_check = now
-                if _try_reclaim_stale_lock(lock_path, stale_after_sec):
-                    continue
-            if now >= deadline:
-                raise TimeoutError(f"Timed out acquiring {lock_path}")
-            time.sleep(0.015)
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timed out acquiring {lock_path}")
-            time.sleep(0.015)
-        except Exception:
             if fd is not None:
+                if os_locked:
+                    try:
+                        if os.name == "nt":
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                        else:
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-            raise
-    held_since = time.monotonic()
-    try:
-        yield lock_path
-    finally:
-        if (time.monotonic() - held_since) >= stale_after_sec * 0.5:
-            with _reclaim_guard_lock(task_dir):
-                _unlink_owned_lock(lock_path, lock_token)
-        else:
-            _unlink_owned_lock(lock_path, lock_token)
+        finally:
+            inproc_lk.release()
 
 
 def _load_events(task_dir: pathlib.Path) -> List[Dict[str, Any]]:
@@ -1091,12 +950,18 @@ def dispatch_reserved(
     task_id: str,
     *,
     isolation_driver: str = "auto",
+    adapter_id: Optional[str] = None,
     worker_cmd: Optional[str] = None,
     simulate_crash_after_dispatch_commit: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Verify Point (c) inside .pmo.lock and launch valid reserved runs outside lock."""
+    """Validate adapter/isolation policy BEFORE lock or state mutation, then verify Point (c) inside .pmo.lock."""
     task_root = task_root.resolve()
     repo_root = repo_root.resolve()
+    effective_driver = _resolve_isolation_driver(repo_root, isolation_driver, adapter_id=adapter_id)
+    iso_ok, _, iso_reason = br._establish_isolation_mode(effective_driver)
+    if not iso_ok:
+        raise RuntimeError(f"isolation_policy_rejected:{iso_reason}")
+
     task_dir = task_root / ".agents" / ".tasks" / task_id
     results: List[Dict[str, Any]] = []
 
@@ -1147,7 +1012,6 @@ def dispatch_reserved(
             results.append({"reservation_key": rkey, "run_id": rid, "state": "dispatched_crashed_before_spawn", "worker_invocations": 0})
         return results
 
-    effective_driver = _resolve_isolation_driver(repo_root, isolation_driver)
     for rkey, aid, sid, rid, attempt_n in to_launch:
         rc, info = br.run_bounded_step(
             repo_root=repo_root,

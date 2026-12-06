@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -110,16 +111,22 @@ class TestStep7ToolAcquireAndL3(unittest.TestCase):
         )
         self.assertFalse(ok_syn_prom)
 
-        # 5b. Valid Stage 1 (structured OS isolation evidence bound to candidate SHA-256) -> Valid Stage 2 -> registered manifest valid!
+        # 5b. Valid Stage 1 (persisted structured OS isolation evidence bound to candidate SHA-256) -> Valid Stage 2 -> registered manifest valid!
         def _valid_isolated_trial(sb_path: pathlib.Path) -> dict:
-            return {
+            rep = {
                 "ok": sb_path.is_file(),
                 "isolation_driver": "bwrap",
                 "candidate_sha256": "sha256:" + hashlib.sha256(sb_path.read_bytes()).hexdigest(),
                 "network_isolated": True,
                 "product_code_provided": False,
                 "credentials_provided": False,
+                "runner_id": "trusted-bwrap-runner-01",
+                "executed_at": "2026-12-06T00:00:00Z",
             }
+            ev_p = sb_path.parent / f"{sb_path.stem}.isolation.json"
+            ev_p.write_text(json.dumps(rep, indent=2), encoding="utf-8")
+            rep["evidence_path"] = str(ev_p)
+            return rep
 
         ok_sb, _, _ = ta.verify_candidate_in_sandbox(
             ledger, candidate_id=cid,
@@ -214,20 +221,29 @@ class TestStep7ToolAcquireAndL3(unittest.TestCase):
         ok_tf, msg_tf, _ = ta.verify_candidate_in_sandbox(ledger, candidate_id="CAND-safe_tool-1.0.0", trial_approval={"approved": True, "approved_by": "pm"}, sandbox_dir=root / "sb", fetch_fn=lambda u: payload, trial_fn=lambda p: False)
         self.assertFalse(ok_tf)
         self.assertEqual(msg_tf, "invalid_or_unverified_isolation_evidence")
-        ok_ok, _, _ = ta.verify_candidate_in_sandbox(
-            ledger,
-            candidate_id="CAND-safe_tool-1.0.0",
-            trial_approval={"approved": True, "approved_by": "pm"},
-            sandbox_dir=root / "sb",
-            fetch_fn=lambda u: payload,
-            trial_fn=lambda p: {
+        def _ok_persisted_trial(p: pathlib.Path) -> dict:
+            rep = {
                 "ok": True,
                 "isolation_driver": "bwrap",
                 "candidate_sha256": good_sha,
                 "network_isolated": True,
                 "product_code_provided": False,
                 "credentials_provided": False,
-            },
+                "runner_id": "trusted-bwrap-runner-02",
+                "executed_at": "2026-12-06T00:00:00Z",
+            }
+            ev_p = p.parent / "safe_tool.isolation.json"
+            ev_p.write_text(json.dumps(rep), encoding="utf-8")
+            rep["evidence_path"] = str(ev_p)
+            return rep
+
+        ok_ok, _, _ = ta.verify_candidate_in_sandbox(
+            ledger,
+            candidate_id="CAND-safe_tool-1.0.0",
+            trial_approval={"approved": True, "approved_by": "pm"},
+            sandbox_dir=root / "sb",
+            fetch_fn=lambda u: payload,
+            trial_fn=_ok_persisted_trial,
         )
         self.assertTrue(ok_ok)
         # Mutate ledger isolation_verified=False -> promote MUST reject

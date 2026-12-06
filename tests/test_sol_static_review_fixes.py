@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for all code & policy findings from Sol's file-by-file static review."""
+"""Regression tests for all code & policy findings from Sol's static reviews & re-reviews."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -99,19 +100,53 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         self.assertTrue(intentional_empty.is_file())
         self.assertFalse(untouched_ph.exists())
 
-        # Mid-setup failure cleanup & cleanup error recording in run_bounded_step
+        # Setup fixture for pre-launch rejection and cleanup tests
         setup_task_root = root / "pos_setup"
         shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "pos_01_complete", setup_task_root)
-        # Existing file conflicts with directory scope 'conflict_file/**' after valid 'pre_ok/item'
-        (setup_task_root / "conflict_file").write_text("not a dir", encoding="utf-8")
         tid = "HRN-20261206-001"
         plan_p = setup_task_root / ".agents" / ".tasks" / tid / "assignments" / "ASG-01" / "task-plan.yml"
         pdoc = cv.load_yaml_strict(plan_p)
+        req_p = setup_task_root / ".agents" / ".tasks" / tid / "task-request.yml"
+        rdoc = cv.load_yaml_strict(req_p)
+
+        # Non-recursive /* scope CANNOT be enforced without widening in bwrap -> reject pre-launch (0 spawns)
+        pdoc["steps"][0]["write_scope"] = ["90_common/devenv-ai-harness/docs/*"]
+        pdoc["steps"][0]["expected_artifacts"] = ["90_common/devenv-ai-harness/docs/a.md"]
+        plan_p.write_text(yaml.safe_dump(pdoc, sort_keys=False), encoding="utf-8")
+        rdoc["write_scope"] = ["90_common/devenv-ai-harness/docs/**"]
+        rdoc["assignments"][0]["write_scope"] = list(rdoc["write_scope"])
+        req_p.write_text(yaml.safe_dump(rdoc, sort_keys=False), encoding="utf-8")
+        with mock.patch.object(br, "_establish_isolation_mode", return_value=(True, "worktree_ro_bind", "mocked bwrap")):
+            rc_star, out_star = br.run_bounded_step(
+                repo_root=REPO_ROOT, task_root=setup_task_root, task_id=tid, assignment_id="ASG-01",
+                step_id="STEP-01", run_id="RUN-903", isolation_driver="bwrap", worker_cmd="echo should_not_run",
+            )
+        self.assertEqual(rc_star, 3)
+        self.assertEqual(out_star["worker_invocations"], 0)
+        self.assertIn("unsupported_non_recursive_bwrap_scope", out_star["rejection_reason"])
+
+        # Exact path pointing to an existing directory MUST NOT widen to RW directory bind -> reject pre-launch
+        (setup_task_root / "existing_dir").mkdir(exist_ok=True)
+        pdoc["steps"][0]["write_scope"] = ["90_common/devenv-ai-harness/existing_dir"]
+        pdoc["steps"][0]["expected_artifacts"] = ["90_common/devenv-ai-harness/existing_dir"]
+        plan_p.write_text(yaml.safe_dump(pdoc, sort_keys=False), encoding="utf-8")
+        rdoc["write_scope"] = ["90_common/devenv-ai-harness/existing_dir/**"]
+        rdoc["assignments"][0]["write_scope"] = list(rdoc["write_scope"])
+        req_p.write_text(yaml.safe_dump(rdoc, sort_keys=False), encoding="utf-8")
+        with mock.patch.object(br, "_establish_isolation_mode", return_value=(True, "worktree_ro_bind", "mocked bwrap")):
+            rc_ed, out_ed = br.run_bounded_step(
+                repo_root=REPO_ROOT, task_root=setup_task_root, task_id=tid, assignment_id="ASG-01",
+                step_id="STEP-01", run_id="RUN-904", isolation_driver="bwrap", worker_cmd="echo should_not_run",
+            )
+        self.assertEqual(rc_ed, 3)
+        self.assertEqual(out_ed["worker_invocations"], 0)
+        self.assertIn("exact_scope_conflicts_with_existing_directory", out_ed["rejection_reason"])
+
+        # Mid-setup failure cleanup & cleanup error recording in run_bounded_step
+        (setup_task_root / "conflict_file").write_text("not a dir", encoding="utf-8")
         pdoc["steps"][0]["write_scope"] = ["90_common/devenv-ai-harness/pre_ok/item", "90_common/devenv-ai-harness/conflict_file/**"]
         pdoc["steps"][0]["expected_artifacts"] = ["90_common/devenv-ai-harness/pre_ok/item"]
         plan_p.write_text(yaml.safe_dump(pdoc, sort_keys=False), encoding="utf-8")
-        req_p = setup_task_root / ".agents" / ".tasks" / tid / "task-request.yml"
-        rdoc = cv.load_yaml_strict(req_p)
         rdoc["write_scope"] = ["90_common/devenv-ai-harness/pre_ok/**", "90_common/devenv-ai-harness/conflict_file/**", "90_common/devenv-ai-harness/cleanup_dir/**"]
         rdoc["assignments"][0]["write_scope"] = list(rdoc["write_scope"])
         req_p.write_text(yaml.safe_dump(rdoc, sort_keys=False), encoding="utf-8")
@@ -133,7 +168,7 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         self.assertFalse((setup_task_root / "pre_ok" / "item").exists())
         self.assertFalse((setup_task_root / "pre_ok").exists())
 
-        # Cleanup OSError during post-worker cleanup MUST be recorded in violations
+        # Cleanup OSError during post-worker cleanup MUST be recorded in scope_and_lint findings
         pdoc["steps"][0]["write_scope"] = ["90_common/devenv-ai-harness/cleanup_dir/item"]
         pdoc["steps"][0]["expected_artifacts"] = ["90_common/devenv-ai-harness/cleanup_dir/item"]
         plan_p.write_text(yaml.safe_dump(pdoc, sort_keys=False), encoding="utf-8")
@@ -163,19 +198,39 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         tdir.mkdir(parents=True)
         lock_p = tdir / ".pmo.lock"
 
-        # 1. Dead PID lock MUST be reclaimed cleanly
-        lock_p.write_text("pid=99999999 ts=2020-01-01T00:00:00Z\n", encoding="utf-8")
+        # 1. Crash remnant text (dead PID without OS lock) does NOT block immediate OS lock acquisition
+        lock_p.write_text("L pid=99999999 ts=2020-01-01T00:00:00Z\n", encoding="utf-8")
         with pmo.pmo_lock(tdir, timeout_sec=0.5):
             content = lock_p.read_text(encoding="utf-8")
             self.assertIn(f"pid={os.getpid()}", content)
-        self.assertFalse(lock_p.exists())
+        self.assertTrue(lock_p.exists())
 
-        # 2. Live PID lock MUST NOT be reclaimed
-        lock_p.write_text(f"pid={os.getpid()} ts=2026-12-06T00:00:00Z\n", encoding="utf-8")
-        with self.assertRaises(TimeoutError):
-            with pmo.pmo_lock(tdir, timeout_sec=0.05):
-                pass
-        lock_p.unlink()
+        # 2. Live OS lock held by another OS process MUST block & time out (cannot be stolen)
+        ready_flag = root / "child_locked.flag"
+        holder_script = root / "lock_holder.py"
+        holder_script.write_text(
+            "import pathlib, sys, time\n"
+            f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+            "import pmo\n"
+            "tdir = pathlib.Path(sys.argv[1])\n"
+            "flag = pathlib.Path(sys.argv[2])\n"
+            "with pmo.pmo_lock(tdir, timeout_sec=5.0):\n"
+            "    flag.write_text('locked', encoding='utf-8')\n"
+            "    time.sleep(0.55)\n",
+            encoding="utf-8",
+        )
+        holder = subprocess.Popen([sys.executable, str(holder_script), str(tdir), str(ready_flag)])
+        try:
+            wait_deadline = time.monotonic() + 5.0
+            while not ready_flag.exists() and time.monotonic() < wait_deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready_flag.exists())
+            with self.assertRaises(TimeoutError):
+                with pmo.pmo_lock(tdir, timeout_sec=0.06):
+                    pass
+        finally:
+            if holder.poll() is None:
+                holder.wait(timeout=10)
 
         # 3. _resolve_isolation_driver enforces adapter runtime policy strictly
         self.assertEqual(pmo._resolve_isolation_driver(REPO_ROOT, "auto", adapter_id="gcu3"), "bwrap")
@@ -186,8 +241,19 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             pmo._resolve_isolation_driver(REPO_ROOT, "auto", adapter_id="missing_adapter_xyz")
 
-        # 4. Concurrent multi-process stale lock reclaim preserves mutual exclusion (max_concurrent == 1)
-        lock_p.write_text("pid=99999999 token=deadtoken ts=2020-01-01T00:00:00Z\n", encoding="utf-8")
+        # 4. dispatch_reserved rejects invalid policy BEFORE mutating status.yml or runs_total/runs_used
+        pos_root = root / "pos_disp"
+        shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "pos_01_complete", pos_root)
+        st_p = pos_root / ".agents" / ".tasks" / "HRN-20261206-001" / "status.yml"
+        st_before_bytes = st_p.read_bytes()
+        with self.assertRaises(ValueError):
+            pmo.dispatch_reserved(pos_root, REPO_ROOT, "HRN-20261206-001", isolation_driver="mock-strict", adapter_id="gcu3")
+        self.assertEqual(st_p.read_bytes(), st_before_bytes)
+        with self.assertRaises(FileNotFoundError):
+            pmo.dispatch_reserved(pos_root, REPO_ROOT, "HRN-20261206-001", isolation_driver="auto", adapter_id="missing_adapter_xyz")
+        self.assertEqual(st_p.read_bytes(), st_before_bytes)
+
+        # 5. Concurrent multi-process OS lock preserves mutual exclusion (max_active == 1)
         events_file = root / "concurrent_cs.log"
         worker_script = root / "concurrent_worker.py"
         worker_script.write_text(
@@ -197,7 +263,7 @@ class TestSolStaticReviewFixes(unittest.TestCase):
             "tdir = pathlib.Path(sys.argv[1])\n"
             "logp = pathlib.Path(sys.argv[2])\n"
             "wid = sys.argv[3]\n"
-            "with pmo.pmo_lock(tdir, timeout_sec=10.0, stale_after_sec=300.0):\n"
+            "with pmo.pmo_lock(tdir, timeout_sec=10.0):\n"
             "    with open(logp, 'a', encoding='utf-8') as fh:\n"
             "        fh.write(f'ENTER {wid}\\n')\n"
             "    time.sleep(0.05)\n"
@@ -326,18 +392,7 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         self.assertEqual(ev["checks"]["jev_gate"], "fail")
         self.assertTrue(any(f["code"] == "MISSING_REQUIRED_JEV_RECORD" for f in ev["findings"]))
 
-        # Referenced JEV path outside task/runs MUST be rejected with JEV_PATH_OUTSIDE_TASK_RUNS
-        jdg_p = pos1 / ".agents" / ".tasks" / "HRN-20261206-001" / "judgment.yml"
-        j_outside = pos1 / "outside.jev.yml"
-        j_outside.write_text(yaml.safe_dump({"schema_version": "1.0"}), encoding="utf-8")
-        jdg_doc = cv.load_yaml_strict(jdg_p)
-        jdg_doc["jev_records"] = ["outside.jev.yml"]
-        jdg_p.write_text(yaml.safe_dump(jdg_doc, sort_keys=False), encoding="utf-8")
-        ok_out, _, ev_out = sg.execute_gate3(repo_root=REPO_ROOT, task_root=pos1, task_id="HRN-20261206-001")
-        self.assertFalse(ok_out)
-        self.assertTrue(any(f["code"] == "JEV_PATH_OUTSIDE_TASK_RUNS" for f in ev_out["findings"]))
-
-        # JEV record in task/runs with wrong task_id / run_id attribution MUST fail with JEV_ATTRIBUTION_MISMATCH
+        # Auto-discovered run-local JEV with wrong attribution (with jev_records: []) MUST fail & NOT count!
         jev_dir = pos1 / ".agents" / ".tasks" / "HRN-20261206-001" / "runs" / "RUN-001" / "jev"
         jev_dir.mkdir(parents=True, exist_ok=True)
         bad_jev_rel = ".agents/.tasks/HRN-20261206-001/runs/RUN-001/jev/TRIAL-01.jev.yml"
@@ -352,11 +407,22 @@ class TestSolStaticReviewFixes(unittest.TestCase):
             "evaluated_at": "2026-12-06T00:00:00Z",
         })
         (pos1 / bad_jev_rel).write_text(yaml.safe_dump(sample_jev, sort_keys=False), encoding="utf-8")
-        jdg_doc["jev_records"] = [bad_jev_rel]
+        ok_auto, _, ev_auto = sg.execute_gate3(repo_root=REPO_ROOT, task_root=pos1, task_id="HRN-20261206-001")
+        self.assertFalse(ok_auto)
+        self.assertEqual(ev_auto["checks"]["jev_gate"], "fail")
+        self.assertTrue(any(f["code"] == "JEV_ATTRIBUTION_MISMATCH" for f in ev_auto["findings"]), ev_auto["findings"])
+        self.assertTrue(any(f["code"] == "MISSING_REQUIRED_JEV_RECORD" for f in ev_auto["findings"]), ev_auto["findings"])
+
+        # Explicit reference pointing outside task/runs MUST fail with JEV_PATH_OUTSIDE_TASK_RUNS
+        jdg_p = pos1 / ".agents" / ".tasks" / "HRN-20261206-001" / "judgment.yml"
+        j_outside = pos1 / "outside.jev.yml"
+        j_outside.write_text(yaml.safe_dump({"schema_version": "1.0"}), encoding="utf-8")
+        jdg_doc = cv.load_yaml_strict(jdg_p)
+        jdg_doc["jev_records"] = ["outside.jev.yml"]
         jdg_p.write_text(yaml.safe_dump(jdg_doc, sort_keys=False), encoding="utf-8")
-        ok_attr, _, ev_attr = sg.execute_gate3(repo_root=REPO_ROOT, task_root=pos1, task_id="HRN-20261206-001")
-        self.assertFalse(ok_attr)
-        self.assertTrue(any(f["code"] == "JEV_ATTRIBUTION_MISMATCH" for f in ev_attr["findings"]), ev_attr["findings"])
+        ok_out, _, ev_out = sg.execute_gate3(repo_root=REPO_ROOT, task_root=pos1, task_id="HRN-20261206-001")
+        self.assertFalse(ok_out)
+        self.assertTrue(any(f["code"] == "JEV_PATH_OUTSIDE_TASK_RUNS" for f in ev_out["findings"]))
 
     def test_adapter_loader_strict_validation_rejects_bad_types_and_enums(self) -> None:
         root = self._tmp_dir()
@@ -404,8 +470,11 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         self.assertEqual(out_no_rb["lesson"]["status"], "rollback_failed")
         self.assertEqual(out_no_rb["lesson"]["rollback_error"], "rollback_fn_not_provided")
 
-    def test_11_tool_acquire_rejects_boolean_wrong_sha_and_non_os_driver(self) -> None:
+    def test_11_tool_acquire_rejects_boolean_wrong_sha_and_tampered_persisted_evidence(self) -> None:
         root = self._tmp_dir()
+        fake_repo = root / "repo"
+        (fake_repo / "templates").mkdir(parents=True)
+        (fake_repo / "tools" / "manifests").mkdir(parents=True)
         ledger = root / "ledger.yml"
         payload = b"#!/usr/bin/env python3\nprint('ok')\n"
         good_sha = "sha256:" + hashlib.sha256(payload).hexdigest()
@@ -414,10 +483,19 @@ class TestSolStaticReviewFixes(unittest.TestCase):
             source_url="https://example.org/strict.py", license_name="MIT", expected_sha256=good_sha,
         )
         cid = "CAND-strict_tool-1.0.0"
+
+        def _write_ev(sb_dir: pathlib.Path, doc: dict) -> dict:
+            ev_p = sb_dir / "bad_report.json"
+            ev_p.write_text(json.dumps(doc), encoding="utf-8")
+            out = dict(doc)
+            out["evidence_path"] = str(ev_p)
+            return out
+
         bad_trials = (
             lambda p: True,
-            lambda p: {"ok": True, "isolation_driver": "bwrap", "candidate_sha256": "sha256:" + ("0" * 64), "network_isolated": True, "product_code_provided": False, "credentials_provided": False},
-            lambda p: {"ok": True, "isolation_driver": "ast_only", "candidate_sha256": good_sha, "network_isolated": True, "product_code_provided": False, "credentials_provided": False},
+            lambda p: {"ok": True, "isolation_driver": "bwrap", "candidate_sha256": good_sha, "network_isolated": True, "product_code_provided": False, "credentials_provided": False},  # missing evidence_path
+            lambda p: _write_ev(p.parent, {"ok": True, "isolation_driver": "bwrap", "candidate_sha256": "sha256:" + ("0" * 64), "network_isolated": True, "product_code_provided": False, "credentials_provided": False, "runner_id": "r1", "executed_at": "2026-12-06T00:00:00Z"}),
+            lambda p: _write_ev(p.parent, {"ok": True, "isolation_driver": "ast_only", "candidate_sha256": good_sha, "network_isolated": True, "product_code_provided": False, "credentials_provided": False, "runner_id": "r1", "executed_at": "2026-12-06T00:00:00Z"}),
         )
         for fn in bad_trials:
             ok_sb, reason, cand = ta.verify_candidate_in_sandbox(
@@ -428,14 +506,34 @@ class TestSolStaticReviewFixes(unittest.TestCase):
             self.assertEqual(reason, "invalid_or_unverified_isolation_evidence")
             self.assertFalse(cand["sandbox_evidence"]["isolation_verified"])
 
+        # Valid Stage 1 persisted evidence -> tamper on-disk report -> Stage 2 MUST reject!
+        def _good_trial(p: pathlib.Path) -> dict:
+            return _write_ev(p.parent, {
+                "ok": True, "isolation_driver": "bwrap", "candidate_sha256": good_sha,
+                "network_isolated": True, "product_code_provided": False, "credentials_provided": False,
+                "runner_id": "trusted-runner-1", "executed_at": "2026-12-06T00:00:00Z",
+            })
+
+        ok_sb, _, cand_ok = ta.verify_candidate_in_sandbox(
+            ledger, candidate_id=cid, trial_approval={"approved": True, "approved_by": "user"},
+            sandbox_dir=root / "sb", fetch_fn=lambda u: payload, trial_fn=_good_trial,
+        )
+        self.assertTrue(ok_sb)
+        ev_file = pathlib.Path(cand_ok["sandbox_evidence"]["evidence_path"])
+        ev_file.write_text(json.dumps({"ok": False, "tampered": True}), encoding="utf-8")
+        ok_prom, msg_prom, _ = ta.promote_candidate_to_registered(
+            ledger, repo_root=fake_repo, candidate_id=cid,
+            pm_approval={"approved": True, "approved_by": "pm"}, regression_evidence_ref="tests/ref.py",
+        )
+        self.assertFalse(ok_prom)
+        self.assertEqual(msg_prom, "stage1_isolation_evidence_tampered")
+
     def test_jev_egress_blocks_bare_apikey_and_mocked_typesafe_transport(self) -> None:
         root = self._tmp_dir()
-        # 1. Bare apikey_ token must be blocked before any external transport call
         blk = eg.inspect_outbound_payload({"raw": "apikey_1234567890abcdef1234567890"})
         self.assertFalse(blk["allowed"])
         self.assertEqual(blk["status"], "blocked_sensitive")
 
-        # 2. Live TypeSafe transport cleanly maps Choice response into contract-valid jev.yml
         policy_p = root / "policy.yml"
         pol = cv.load_yaml_strict(REPO_ROOT / "config" / "model-policy.yml")
         pol["tiers"][0]["company_approved"] = True

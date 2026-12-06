@@ -5,6 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SCRIPT_REPO_REAL="$(cd "${REPO_ROOT}" && pwd -P)"
 
 PRODUCT_ROOT=""
 HARNESS_REL="90_common/devenv-ai-harness"
@@ -54,6 +55,10 @@ if [[ "${HARNESS_REAL}" != "${PROD_REAL}/"* ]]; then
   echo "Refusing: harness path escapes approved product checkout (${HARNESS_REAL} not inside ${PROD_REAL})" >&2
   exit 3
 fi
+if [[ "${HARNESS_REAL}" != "${SCRIPT_REPO_REAL}" ]]; then
+  echo "Refusing: target harness path (${HARNESS_REAL}) does not match approved executing submodule (${SCRIPT_REPO_REAL})" >&2
+  exit 3
+fi
 
 LINK_TARGETS=(
   ".github/agents:agents"
@@ -75,7 +80,20 @@ for pair in "${LINK_TARGETS[@]}"; do
   SRC_REL="${pair##*:}"
   LINK_ABS="${PROD_ABS}/${LINK_REL}"
   PARENT_DIR="$(dirname "${LINK_ABS}")"
+  SRC_ABS="${HARNESS_ABS}/${SRC_REL}"
   TARGET_REL="../${HARNESS_REL}/${SRC_REL}"
+
+  if [[ "${REMOVE_MODE}" != "true" ]]; then
+    if [[ ! -e "${SRC_ABS}" ]]; then
+      echo "Refusing: source target missing inside approved harness: ${SRC_ABS}" >&2
+      exit 3
+    fi
+    SRC_REAL="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${SRC_ABS}")"
+    if [[ "${SRC_REAL}" != "${HARNESS_REAL}/"* ]]; then
+      echo "Refusing: source target escapes approved harness (${SRC_ABS} -> ${SRC_REAL})" >&2
+      exit 3
+    fi
+  fi
 
   if [[ -L "${PARENT_DIR}" ]]; then
     echo "Refusing: symlink parent directory not permitted: ${PARENT_DIR} -> $(readlink "${PARENT_DIR}")" >&2

@@ -224,17 +224,59 @@ def verify_candidate_in_sandbox(
         save_ledger(ledger_path, ledger)
         return False, f"sandbox_trial_exception:{exc}", cand
 
-    valid_isolation_drivers = {"bwrap", "container", "vm"}
-    is_valid_evidence = (
-        isinstance(trial_res, dict)
-        and trial_res.get("ok") is True
-        and trial_res.get("isolation_driver") in valid_isolation_drivers
-        and trial_res.get("candidate_sha256") == actual_sha
-        and trial_res.get("product_code_provided") is False
-        and trial_res.get("credentials_provided") is False
-        and trial_res.get("network_isolated") is True
-    )
-    if not is_valid_evidence:
+    def _validate_persisted_isolation_report(
+        raw_ev_path: Any,
+        *,
+        sb_dir_res: pathlib.Path,
+        expected_cand_sha: str,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[pathlib.Path], Optional[str]]:
+        if not isinstance(raw_ev_path, str) or not raw_ev_path.strip():
+            return False, None, None, None
+        ev_raw = pathlib.Path(raw_ev_path.strip())
+        if ev_raw.is_symlink():
+            return False, None, None, None
+        ev_res = ev_raw.resolve()
+        try:
+            ev_res.relative_to(sb_dir_res)
+        except ValueError:
+            return False, None, None, None
+        if not ev_res.is_file():
+            return False, None, None, None
+        ev_bytes = ev_res.read_bytes()
+        ev_sha = "sha256:" + hashlib.sha256(ev_bytes).hexdigest()
+        try:
+            ev_doc = yaml.safe_load(ev_bytes.decode("utf-8"))
+        except Exception:
+            return False, None, None, None
+        valid_drivers = {"bwrap", "container", "vm"}
+        if not isinstance(ev_doc, dict):
+            return False, None, None, None
+        ok_fields = (
+            ev_doc.get("ok") is True
+            and ev_doc.get("isolation_driver") in valid_drivers
+            and ev_doc.get("candidate_sha256") == expected_cand_sha
+            and ev_doc.get("network_isolated") is True
+            and ev_doc.get("product_code_provided") is False
+            and ev_doc.get("credentials_provided") is False
+            and _validate_nonempty_str(ev_doc.get("runner_id"))
+            and _validate_nonempty_str(ev_doc.get("executed_at"))
+        )
+        return bool(ok_fields), ev_doc, ev_res, ev_sha
+
+    report_ok = False
+    ev_doc = None
+    ev_res = None
+    ev_sha = None
+    if isinstance(trial_res, dict) and trial_res.get("ok") is True:
+        report_ok, ev_doc, ev_res, ev_sha = _validate_persisted_isolation_report(
+            trial_res.get("evidence_path"), sb_dir_res=sandbox_dir_res, expected_cand_sha=actual_sha
+        )
+        if report_ok and ev_doc is not None and trial_res.get("isolation_driver") != ev_doc.get("isolation_driver"):
+            report_ok = False
+        if report_ok and ev_doc is not None and trial_res.get("candidate_sha256") != ev_doc.get("candidate_sha256"):
+            report_ok = False
+
+    if not report_ok or ev_doc is None or ev_res is None or ev_sha is None:
         cand["approval"]["status"] = "sandbox_failed"
         cand["sandbox_evidence"] = {
             "sandbox_path": str(cand_file),
@@ -255,7 +297,11 @@ def verify_candidate_in_sandbox(
     cand["sandbox_evidence"] = {
         "sandbox_path": str(cand_file),
         "actual_sha256": actual_sha,
-        "isolation_driver": str(trial_res["isolation_driver"]),
+        "evidence_path": str(ev_res),
+        "evidence_sha256": ev_sha,
+        "runner_id": str(ev_doc["runner_id"]).strip(),
+        "executed_at": str(ev_doc["executed_at"]).strip(),
+        "isolation_driver": str(ev_doc["isolation_driver"]),
         "syntax_verified": True,
         "isolation_verified": True,
         "network_isolated": True,
@@ -322,6 +368,39 @@ def promote_candidate_to_registered(
     actual_sha = "sha256:" + hashlib.sha256(raw_bytes).hexdigest()
     if actual_sha != cand["source"]["expected_sha256"] or actual_sha != ev.get("actual_sha256"):
         return False, "sandbox_artifact_tampered_sha256_mismatch", None
+
+    # Stage 2 MUST re-verify persisted runner evidence file & its SHA-256 directly on disk
+    ev_path_str = ev.get("evidence_path")
+    ev_sha_recorded = ev.get("evidence_sha256")
+    if not _validate_nonempty_str(ev_path_str) or not _validate_nonempty_str(ev_sha_recorded):
+        return False, "stage1_isolation_evidence_file_missing", None
+    ev_file_raw = pathlib.Path(str(ev_path_str).strip())
+    if ev_file_raw.is_symlink() or not ev_file_raw.is_file():
+        return False, "stage1_isolation_evidence_file_missing", None
+    ev_file_res = ev_file_raw.resolve()
+    try:
+        ev_file_res.relative_to(sb_path.parent.resolve())
+    except ValueError:
+        return False, "stage1_isolation_evidence_outside_sandbox", None
+    ev_disk_bytes = ev_file_res.read_bytes()
+    ev_disk_sha = "sha256:" + hashlib.sha256(ev_disk_bytes).hexdigest()
+    if ev_disk_sha != ev_sha_recorded:
+        return False, "stage1_isolation_evidence_tampered", None
+    try:
+        ev_disk_doc = yaml.safe_load(ev_disk_bytes.decode("utf-8"))
+    except Exception:
+        return False, "stage1_isolation_evidence_corrupt", None
+    if not isinstance(ev_disk_doc, dict) or (
+        ev_disk_doc.get("ok") is not True
+        or ev_disk_doc.get("isolation_driver") not in {"bwrap", "container", "vm"}
+        or ev_disk_doc.get("candidate_sha256") != actual_sha
+        or ev_disk_doc.get("network_isolated") is not True
+        or ev_disk_doc.get("product_code_provided") is not False
+        or ev_disk_doc.get("credentials_provided") is not False
+        or not _validate_nonempty_str(ev_disk_doc.get("runner_id"))
+        or not _validate_nonempty_str(ev_disk_doc.get("executed_at"))
+    ):
+        return False, "stage1_isolation_evidence_failed_or_unverified", None
 
     repo_root = repo_root.resolve()
     vendor_rel = f"vendor/{tid}/{ver}/{tid}.py"

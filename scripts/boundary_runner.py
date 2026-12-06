@@ -556,13 +556,16 @@ def _build_bwrap_bind_args(
         if not pref:
             continue
         wpath = task_root / pref
-        is_dir_scope = sp_norm.endswith(("/**", "/*", "/")) or wpath.is_dir()
-        if is_dir_scope:
+        if sp_norm.endswith("/*"):
+            raise ValueError(f"unsupported_non_recursive_bwrap_scope:{sp}")
+        if sp_norm.endswith(("/**", "/")):
             if wpath.exists() and not wpath.is_dir():
                 raise ValueError(f"directory_scope_conflicts_with_existing_file:{pref}")
             _mkdir_tracked(wpath, task_root, new_dirs)
             target_bind = wpath
         else:
+            if wpath.is_dir():
+                raise ValueError(f"exact_scope_conflicts_with_existing_directory:{pref}")
             if wpath.exists():
                 target_bind = wpath
             else:

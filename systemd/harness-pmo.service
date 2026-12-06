@@ -4,7 +4,7 @@ After=default.target
 
 [Service]
 Type=simple
-Environment=HARNESS_ROOT=%h/ai-harness-loof
+Environment=HARNESS_ROOT=%h/Ai-HarnessLoop-geonGraph
 Environment=HARNESS_ADAPTER=default
 EnvironmentFile=-%h/.config/ai-harness/env
 WorkingDirectory=%h
