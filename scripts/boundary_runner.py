@@ -470,13 +470,73 @@ def _establish_isolation_mode(isolation_driver: str) -> Tuple[bool, str, str]:
     return False, "unisolated_rejected", f"unsupported_isolation_driver:{isolation_driver}"
 
 
+PLACEHOLDER_MTIME_NS = 946_684_800_000_000_000  # 2000-01-01T00:00:00Z sentinel mtime for untouched placeholders
+
+
+def _mkdir_tracked(
+    target_dir: pathlib.Path,
+    stop_root: pathlib.Path,
+    created_dirs: List[pathlib.Path],
+) -> None:
+    """Create missing directories up to stop_root and record newly created paths."""
+    rel_parts: List[pathlib.Path] = []
+    cur = target_dir
+    while cur != stop_root:
+        if not cur.exists():
+            rel_parts.append(cur)
+        elif not cur.is_dir():
+            raise ValueError(f"path_parent_is_not_directory:{cur}")
+        else:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for d in reversed(rel_parts):
+        d.mkdir(exist_ok=False)
+        if d not in created_dirs:
+            created_dirs.append(d)
+
+
+def _cleanup_precreated_paths(
+    precreated_files: List[pathlib.Path],
+    created_dirs: List[pathlib.Path],
+    *,
+    worker_launched: bool,
+) -> List[str]:
+    """Clean up untouched placeholders (or all placeholders if launch aborted) and empty new dirs."""
+    cleanup_errors: List[str] = []
+    for p_pre in precreated_files:
+        try:
+            if not p_pre.exists() and not p_pre.is_symlink():
+                continue
+            if not worker_launched:
+                p_pre.unlink()
+            else:
+                st = p_pre.stat()
+                if p_pre.is_file() and st.st_size == 0 and st.st_mtime_ns == PLACEHOLDER_MTIME_NS:
+                    p_pre.unlink()
+        except OSError as exc:
+            cleanup_errors.append(f"bwrap_cleanup_failed:{p_pre}:{exc}")
+    for d_pre in reversed(created_dirs):
+        try:
+            if d_pre.is_dir() and not any(d_pre.iterdir()):
+                d_pre.rmdir()
+        except OSError as exc:
+            cleanup_errors.append(f"bwrap_cleanup_failed:{d_pre}:{exc}")
+    return cleanup_errors
+
+
 def _build_bwrap_bind_args(
     task_root: pathlib.Path,
     run_dir: pathlib.Path,
     ctx_path: pathlib.Path,
     step_scopes: List[str],
-) -> Tuple[List[str], List[pathlib.Path]]:
-    """Build Linux bwrap bind arguments cleanly; single-file scopes NEVER widen to parent directory."""
+    *,
+    precreated_files: Optional[List[pathlib.Path]] = None,
+    created_dirs: Optional[List[pathlib.Path]] = None,
+) -> Tuple[List[str], List[pathlib.Path], List[pathlib.Path]]:
+    """Build Linux bwrap bind arguments using contract scope kind (never filename extension heuristic)."""
     bwrap_cmd: List[str] = [
         "bwrap",
         "--die-with-parent",
@@ -488,23 +548,31 @@ def _build_bwrap_bind_args(
         "--bind", str(run_dir), str(run_dir),
         "--ro-bind", str(ctx_path), str(ctx_path),
     ]
-    precreated_files: List[pathlib.Path] = []
+    pre_files = precreated_files if precreated_files is not None else []
+    new_dirs = created_dirs if created_dirs is not None else []
     for sp in step_scopes:
-        pref = _strip_harness_prefix(_scope_prefix(sp)).strip("/")
+        sp_norm = str(sp).replace("\\", "/")
+        pref = _strip_harness_prefix(_scope_prefix(sp_norm)).strip("/")
         if not pref:
             continue
         wpath = task_root / pref
-        if not sp.endswith(("/**", "/*")) and "." in wpath.name and not wpath.is_dir():
-            wpath.parent.mkdir(parents=True, exist_ok=True)
-            if not wpath.exists():
-                wpath.touch(exist_ok=False)
-                precreated_files.append(wpath)
+        is_dir_scope = sp_norm.endswith(("/**", "/*", "/")) or wpath.is_dir()
+        if is_dir_scope:
+            if wpath.exists() and not wpath.is_dir():
+                raise ValueError(f"directory_scope_conflicts_with_existing_file:{pref}")
+            _mkdir_tracked(wpath, task_root, new_dirs)
             target_bind = wpath
         else:
-            wpath.mkdir(parents=True, exist_ok=True)
-            target_bind = wpath
+            if wpath.exists():
+                target_bind = wpath
+            else:
+                _mkdir_tracked(wpath.parent, task_root, new_dirs)
+                wpath.touch(exist_ok=False)
+                pre_files.append(wpath)
+                os.utime(wpath, ns=(PLACEHOLDER_MTIME_NS, PLACEHOLDER_MTIME_NS))
+                target_bind = wpath
         bwrap_cmd.extend(["--bind", str(target_bind), str(target_bind)])
-    return bwrap_cmd, precreated_files
+    return bwrap_cmd, pre_files, new_dirs
 
 
 def run_bounded_step(
@@ -741,19 +809,31 @@ def run_bounded_step(
     env["HARNESS_TASK_ROOT"] = str(task_root)
     env["HARNESS_WRITE_SCOPE"] = os.pathsep.join(step_scopes)
 
+    cleanup_errors: List[str] = []
     if worker_cmd:
         eff_timeout = timeout_seconds or (int(step.get("timeout_minutes", 20)) * 60)
         precreated_files: List[pathlib.Path] = []
-        if iso_mode == "worktree_ro_bind":
-            bwrap_cmd, precreated_files = _build_bwrap_bind_args(task_root, run_dir, ctx_path, step_scopes)
-            bwrap_cmd.extend(["--", "bash", "-lc", worker_cmd])
-            proc_args: Any = bwrap_cmd
-            use_shell = False
-        else:
-            proc_args = worker_cmd
-            use_shell = True
-
+        created_dirs: List[pathlib.Path] = []
+        worker_launched = False
+        bind_setup_error: Optional[str] = None
         try:
+            if iso_mode == "worktree_ro_bind":
+                bwrap_cmd, _, _ = _build_bwrap_bind_args(
+                    task_root,
+                    run_dir,
+                    ctx_path,
+                    step_scopes,
+                    precreated_files=precreated_files,
+                    created_dirs=created_dirs,
+                )
+                bwrap_cmd.extend(["--", "bash", "-lc", worker_cmd])
+                proc_args: Any = bwrap_cmd
+                use_shell = False
+            else:
+                proc_args = worker_cmd
+                use_shell = True
+
+            worker_launched = True
             proc = subprocess.run(
                 proc_args,
                 cwd=str(task_root),
@@ -767,13 +847,18 @@ def run_bounded_step(
         except subprocess.TimeoutExpired:
             timed_out = True
             exit_code = None
+        except Exception as exc:
+            if not worker_launched:
+                bind_setup_error = f"bwrap_bind_setup_failed:{exc}"
+            else:
+                raise
         finally:
-            for p_pre in precreated_files:
-                try:
-                    if p_pre.is_file() and p_pre.stat().st_size == 0:
-                        p_pre.unlink()
-                except OSError:
-                    pass
+            cleanup_errors.extend(
+                _cleanup_precreated_paths(precreated_files, created_dirs, worker_launched=worker_launched)
+            )
+        if bind_setup_error is not None:
+            detail = bind_setup_error if not cleanup_errors else f"{bind_setup_error}; {'; '.join(cleanup_errors)}"
+            return _reject_pre_launch(detail, "unisolated_rejected")
 
     after_snap = _snapshot_tree(task_root)
     raw_changed = _diff_snapshots(before_snap, after_snap)
@@ -781,7 +866,7 @@ def run_bounded_step(
     # Separate internal runner/member handoff files from artifact diffs
     handoff_rel = f".agents/.tasks/{task_id}/runs/{run_id}/handoff.yml"
     artifact_changed: List[str] = []
-    violations: List[str] = []
+    violations: List[str] = list(cleanup_errors)
     for rel in raw_changed:
         if rel == handoff_rel:
             continue

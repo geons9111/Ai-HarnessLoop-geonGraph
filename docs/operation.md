@@ -18,11 +18,11 @@ bash scripts/pmo.sh handover --task-id HRN-YYYYMMDD-NNN --client github_copilot 
 - `below_threshold` 時は `selected_value: null` とし、PM が代替検討（最大3案）を行う。
 
 ## 4. Web ツール獲得・L3 改善ループ
-- 新規ツール導入は必ず **第1段階（隔離試験実行承認 + 実 OS 隔離検証 `trial_fn` 証跡、`ast.parse` 構文検証のみは不可）→ 第2段階（PM 運用登録承認）** の2段階で行う。
+- 新規ツール導入は必ず **第1段階（隔離試験実行承認 + 信頼された隔離実行器による構造化証跡：`isolation_driver` が `bwrap`/`container`/`vm`、候補ファイル SHA-256 一致、`network_isolated: true`、`product_code_provided: false`、`credentials_provided: false`。`ast.parse` 構文検証のみや真偽値返却は不可）→ 第2段階（PM 運用登録承認）** の2段階で行う。
 - 反復失敗からの L3 改善（`scripts/l3_improve.py`）は、明示的な適用・新しい `run_id` での再検証成功時のみ `adopted_verified` とし、失敗時は直前検証版へ自動ロールバックする。
-- **`rollback_failed` 時の手動復旧手順**: `lessons.yml` の `status: rollback_failed`（`rollback_error` 記録）を検出した場合、運用者は `applied_version` と `previous_verified_version` を確認し、手動で `previous_verified_version` へ復元後に `scripts/check_team_harness.py --selftest`（または `harness tool run`）で整合を確認してから作業を再開する。
+- **`rollback_failed` 時の手動復旧手順**: `lessons.yml` の `status: rollback_failed`（`rollback_error` 記録）を検出した場合、失敗したロールバック後の `applied_version` 欄は実ファイル状態を保証しないため信頼してはならない。運用者は①配備先の実ファイルの版数・SHA-256 ハッシュを直接確認して `previous_verified_version` へ手動復元し、②`scripts/check_team_harness.py --selftest` で整合を確認した上で、③**元の受入基準（acceptance criteria）に基づく再検証を実行・記録してから**作業を再開する。
 
 ## 5. 異常終了後の `.pmo.lock` 復旧手順
-- `.agents/.tasks/<task_id>/.pmo.lock` には保持プロセスの `pid=<pid> ts=<UTC>` が記録される。
-- `pmo.py` の `pmo_lock` はロック取得競合時に保持 PID の生存を確認し、**PID が確実に終了済み（または `stale_after_sec` 超過）の場合のみ**原子的置換により古いロックを回収する（生存中の PID が保持するロックは回収しない）。
-- 強制終了後にロック停滞が疑われる場合は、記録 PID が停止していることを `ps -p <pid>` で確認した上で `scripts/pmo.py recover --task-root <dir> --task-id <id>` を実行する。
+- `.agents/.tasks/<task_id>/.pmo.lock` には保持プロセスの `pid=<pid> token=<uuid> ts=<UTC>` が記録され、解放時は自身の `token` 一致を確認した上でのみ削除する。
+- `pmo.py` の `pmo_lock` はロック取得競合時、`.pmo.reclaim.lock` で回収処理を直列化した上で保持 PID の生存を確認する（Windows `OpenProcess` は `ERROR_ACCESS_DENIED` を生存、`ERROR_INVALID_PARAMETER` を終了済み、その他は判定不能として分離し、判定不能は終了扱いしない）。**PID 終了済み（または判定不能・未記載かつ `stale_after_sec` 超過）かつオブジェクト・内容同一性を再確認した場合のみ**古いロックを回収する。
+- 強制終了後にロック停滞が疑われる場合は、記録 PID が停止していることを `ps -p <pid>`（Windows はタスク/プロセス一覧）で確認した上で `scripts/pmo.py recover --task-root <dir> --task-id <id>` を実行する。

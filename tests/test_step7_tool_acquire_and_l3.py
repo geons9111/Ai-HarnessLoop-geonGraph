@@ -110,11 +110,21 @@ class TestStep7ToolAcquireAndL3(unittest.TestCase):
         )
         self.assertFalse(ok_syn_prom)
 
-        # 5b. Valid Stage 1 (explicit isolated trial_fn=True) -> Valid Stage 2 -> registered manifest valid!
+        # 5b. Valid Stage 1 (structured OS isolation evidence bound to candidate SHA-256) -> Valid Stage 2 -> registered manifest valid!
+        def _valid_isolated_trial(sb_path: pathlib.Path) -> dict:
+            return {
+                "ok": sb_path.is_file(),
+                "isolation_driver": "bwrap",
+                "candidate_sha256": "sha256:" + hashlib.sha256(sb_path.read_bytes()).hexdigest(),
+                "network_isolated": True,
+                "product_code_provided": False,
+                "credentials_provided": False,
+            }
+
         ok_sb, _, _ = ta.verify_candidate_in_sandbox(
             ledger, candidate_id=cid,
             trial_approval={"approved": True, "approved_by": "user"}, sandbox_dir=root / "sb",
-            fetch_fn=lambda u: payload, trial_fn=lambda sb_path: sb_path.is_file(),
+            fetch_fn=lambda u: payload, trial_fn=_valid_isolated_trial,
         )
         self.assertTrue(ok_sb)
         ok_reg, _, mpath = ta.promote_candidate_to_registered(
@@ -203,8 +213,22 @@ class TestStep7ToolAcquireAndL3(unittest.TestCase):
         self.assertFalse(ok_ws)
         ok_tf, msg_tf, _ = ta.verify_candidate_in_sandbox(ledger, candidate_id="CAND-safe_tool-1.0.0", trial_approval={"approved": True, "approved_by": "pm"}, sandbox_dir=root / "sb", fetch_fn=lambda u: payload, trial_fn=lambda p: False)
         self.assertFalse(ok_tf)
-        self.assertEqual(msg_tf, "sandbox_trial_failed")
-        ok_ok, _, _ = ta.verify_candidate_in_sandbox(ledger, candidate_id="CAND-safe_tool-1.0.0", trial_approval={"approved": True, "approved_by": "pm"}, sandbox_dir=root / "sb", fetch_fn=lambda u: payload, trial_fn=lambda p: True)
+        self.assertEqual(msg_tf, "invalid_or_unverified_isolation_evidence")
+        ok_ok, _, _ = ta.verify_candidate_in_sandbox(
+            ledger,
+            candidate_id="CAND-safe_tool-1.0.0",
+            trial_approval={"approved": True, "approved_by": "pm"},
+            sandbox_dir=root / "sb",
+            fetch_fn=lambda u: payload,
+            trial_fn=lambda p: {
+                "ok": True,
+                "isolation_driver": "bwrap",
+                "candidate_sha256": good_sha,
+                "network_isolated": True,
+                "product_code_provided": False,
+                "credentials_provided": False,
+            },
+        )
         self.assertTrue(ok_ok)
         # Mutate ledger isolation_verified=False -> promote MUST reject
         ld = ta.load_ledger(ledger)

@@ -8,6 +8,10 @@ __pycache__/
 /.agents/.tasks/
 .runner.pid
 .pmo.lock
+.pmo.reclaim.lock
+.env
+*.env
+*.local.yml
 
 # Review artifacts, submission bundles, and raw working logs
 /sol/

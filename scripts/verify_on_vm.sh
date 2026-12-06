@@ -16,22 +16,34 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "${ADAPTER_ID}" ]]; then
-  ADAPTER_ID="$(python3 -c '
+set +e
+ADAPTER_META="$(python3 -c '
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import adapter_loader as al
-print(al.resolve_adapter_id(pathlib.Path(sys.argv[2])))
-' "${SCRIPT_DIR}" "${HARNESS_ROOT}")"
+aid = al.resolve_adapter_id(pathlib.Path(sys.argv[2]), adapter_id=sys.argv[3] or None)
+cfg = al.load_adapter(pathlib.Path(sys.argv[2]), adapter_id=aid)
+print(aid)
+print(cfg.get("runtime", {}).get("confinement_mode", ""))
+' "${SCRIPT_DIR}" "${HARNESS_ROOT}" "${ADAPTER_ID}" 2>&1)"
+ADAPTER_RC=$?
+set -e
+if [[ "${ADAPTER_RC}" -ne 0 ]]; then
+  echo "ERROR: failed to load harness adapter (exit=${ADAPTER_RC}): ${ADAPTER_META}" >&2
+  echo ""
+  echo "=== PRE-CHECK SUMMARY (adapter=${ADAPTER_ID:-<auto>}) — NOT A CUTOVER APPROVAL ==="
+  echo "  FAIL | 0_adapter_load | ${ADAPTER_META}"
+  echo "Counts: PASS=0 FAIL=1 NOT_RUN=0"
+  echo "PRE-CHECK RESULT: FAIL"
+  exit 4
 fi
-
-CONFINEMENT_MODE="$(python3 -c '
-import pathlib, sys
-sys.path.insert(0, sys.argv[1])
-import adapter_loader as al
-cfg = al.load_adapter(pathlib.Path(sys.argv[2]), adapter_id=sys.argv[3])
-print(cfg.get("runtime", {}).get("confinement_mode", "bwrap_if_available"))
-' "${SCRIPT_DIR}" "${HARNESS_ROOT}" "${ADAPTER_ID}")"
+ADAPTER_ID="$(printf '%s\n' "${ADAPTER_META}" | sed -n '1p')"
+CONFINEMENT_MODE="$(printf '%s\n' "${ADAPTER_META}" | sed -n '2p')"
+if [[ -z "${ADAPTER_ID}" || -z "${CONFINEMENT_MODE}" ]]; then
+  echo "ERROR: adapter metadata resolved empty" >&2
+  echo "PRE-CHECK RESULT: FAIL"
+  exit 4
+fi
 
 PASS_COUNT=0
 FAIL_COUNT=0

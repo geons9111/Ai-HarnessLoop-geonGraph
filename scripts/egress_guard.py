@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Tuple
 
 SENSITIVE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ("PRIVATE_KEY_PEM", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
-    ("API_TOKEN_SECRET", re.compile(r"(?i)(?:\b(?:api[_-]?key|secret|token|password|passwd|bearer)\b\s*[:=]\s*['\"]?[A-Za-z0-9_\-\.]{8,}|\bbearer\s+[A-Za-z0-9._~+/=-]{8,})")),
+    ("API_TOKEN_SECRET", re.compile(r"(?i)(?:\b(?:api[_-]?key|secret|token|password|passwd|bearer)\b\s*[:=]\s*['\"]?[A-Za-z0-9_\-\.]{8,}|\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|\bapikey_[A-Za-z0-9_]{16,}\b)")),
     ("AZURE_CONNECTION_STRING", re.compile(r"(?i)(?:DefaultEndpointsProtocol=|AccountKey=|SharedAccessSignature=)")),
     ("PRODUCT_REPO_SOURCE_PATH", re.compile(r"\b(?:00_input|10_|20_|30_|40_|50_|60_|70_|80_)[A-Za-z0-9_/-]*")),
     ("PRODUCT_CODE_SNIPPET", re.compile(r"(?:^|\s)#include\s+[<\"][A-Za-z0-9_./-]+\.h[>\"]", re.MULTILINE)),

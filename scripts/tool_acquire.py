@@ -211,9 +211,8 @@ def verify_candidate_in_sandbox(
         return False, reason, cand
 
     try:
-        trial_ok = bool(trial_fn(cand_file))
+        trial_res = trial_fn(cand_file)
     except Exception as exc:
-        trial_ok = False
         cand["approval"]["status"] = "sandbox_failed"
         cand["sandbox_evidence"] = {
             "sandbox_path": str(cand_file),
@@ -225,16 +224,27 @@ def verify_candidate_in_sandbox(
         save_ledger(ledger_path, ledger)
         return False, f"sandbox_trial_exception:{exc}", cand
 
-    if not trial_ok:
+    valid_isolation_drivers = {"bwrap", "container", "vm"}
+    is_valid_evidence = (
+        isinstance(trial_res, dict)
+        and trial_res.get("ok") is True
+        and trial_res.get("isolation_driver") in valid_isolation_drivers
+        and trial_res.get("candidate_sha256") == actual_sha
+        and trial_res.get("product_code_provided") is False
+        and trial_res.get("credentials_provided") is False
+        and trial_res.get("network_isolated") is True
+    )
+    if not is_valid_evidence:
         cand["approval"]["status"] = "sandbox_failed"
         cand["sandbox_evidence"] = {
             "sandbox_path": str(cand_file),
             "actual_sha256": actual_sha,
             "syntax_verified": False,
             "isolation_verified": False,
+            "trial_result": trial_res if isinstance(trial_res, (dict, bool, str)) else type(trial_res).__name__,
         }
         save_ledger(ledger_path, ledger)
-        return False, "sandbox_trial_failed", cand
+        return False, "invalid_or_unverified_isolation_evidence", cand
 
     cand["approval"]["status"] = "sandbox_approved"
     cand["approval"]["sandbox_execution_approval"] = {
@@ -245,8 +255,10 @@ def verify_candidate_in_sandbox(
     cand["sandbox_evidence"] = {
         "sandbox_path": str(cand_file),
         "actual_sha256": actual_sha,
+        "isolation_driver": str(trial_res["isolation_driver"]),
         "syntax_verified": True,
         "isolation_verified": True,
+        "network_isolated": True,
         "product_code_provided": False,
         "credentials_provided": False,
     }
@@ -284,6 +296,9 @@ def promote_candidate_to_registered(
     ev = cand.get("sandbox_evidence") or {}
     if (
         ev.get("isolation_verified") is not True
+        or ev.get("isolation_driver") not in {"bwrap", "container", "vm"}
+        or ev.get("network_isolated") is not True
+        or ev.get("actual_sha256") != cand.get("source", {}).get("expected_sha256")
         or ev.get("product_code_provided") is not False
         or ev.get("credentials_provided") is not False
     ):

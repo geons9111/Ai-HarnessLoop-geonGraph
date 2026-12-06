@@ -153,7 +153,7 @@ def execute_gate3(
                     "check_name": cname, "assignment_id": aid, "step_id": sid, "run_id": rid, "status": "pass", "path": ref["path"]
                 })
 
-            # Check JEV records under run if any exist; fail closed when JEV is required or referenced
+            # Check JEV records under run if any exist; fail closed on invalid, blocked, or mismatched attribution
             jev_dir = task_dir / "runs" / rid / "jev"
             jev_files = sorted(jev_dir.glob("*.jev.yml")) if jev_dir.is_dir() else []
             for jp in jev_files:
@@ -162,6 +162,15 @@ def execute_gate3(
                 if jerrs or jdoc.get("egress_check", {}).get("blocked"):
                     jev_ok = False
                     findings.append({"severity": "error", "code": "JEV_GATE_FAIL", "message": f"{jp.name}: {jerrs or 'blocked_egress'}"})
+                    continue
+                if (
+                    jdoc.get("task_id") != task_id
+                    or jdoc.get("request_version") != req_ver
+                    or jdoc.get("assignment_id") != aid
+                    or jdoc.get("run_id") != rid
+                ):
+                    jev_ok = False
+                    findings.append({"severity": "error", "code": "JEV_ATTRIBUTION_MISMATCH", "message": f"{jp.name}: attribution mismatch for {task_id}:v{req_ver}:{aid}:{rid}"})
 
     if jev_required:
         total_jev_files = 0
@@ -169,17 +178,46 @@ def execute_gate3(
             jd = task_dir / "runs" / r["run_id"] / "jev"
             if jd.is_dir():
                 total_jev_files += len(list(jd.glob("*.jev.yml")))
+        runs_root_res = (task_dir / "runs").resolve()
+        evaluated_pairs = {(er["assignment_id"], er["run_id"]) for er in evaluated_runs}
         for ref_p in referenced_jev_paths:
-            jp_abs = task_root / ref_p
+            ref_norm = ref_p.replace("\\", "/")
+            if pathlib.PurePosixPath(ref_norm).is_absolute() or ".." in pathlib.PurePosixPath(ref_norm).parts:
+                jev_ok = False
+                findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Invalid JEV path syntax: {ref_p}"})
+                continue
+            jp_abs = (task_root / ref_norm).resolve()
+            try:
+                jp_abs.relative_to(runs_root_res)
+            except ValueError:
+                jev_ok = False
+                findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Referenced JEV path outside task runs dir: {ref_p}"})
+                continue
+            if not ref_norm.endswith(".jev.yml"):
+                jev_ok = False
+                findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Referenced JEV record must end with .jev.yml: {ref_p}"})
+                continue
             if not jp_abs.is_file():
                 jev_ok = False
                 findings.append({"severity": "error", "code": "MISSING_REQUIRED_JEV_RECORD", "message": f"Referenced JEV record missing: {ref_p}"})
-            else:
-                jdoc = cv.load_yaml_strict(jp_abs)
-                jerrs = cv.validate_jev_doc(jdoc)
-                if jerrs or jdoc.get("egress_check", {}).get("blocked"):
-                    jev_ok = False
-                    findings.append({"severity": "error", "code": "JEV_GATE_FAIL", "message": f"{ref_p}: {jerrs or 'blocked_egress'}"})
+                continue
+            jdoc = cv.load_yaml_strict(jp_abs)
+            jerrs = cv.validate_jev_doc(jdoc)
+            if jerrs or jdoc.get("egress_check", {}).get("blocked"):
+                jev_ok = False
+                findings.append({"severity": "error", "code": "JEV_GATE_FAIL", "message": f"{ref_p}: {jerrs or 'blocked_egress'}"})
+                continue
+            j_aid = jdoc.get("assignment_id")
+            j_rid = jdoc.get("run_id")
+            expected_run_jev_dir = (runs_root_res / str(j_rid) / "jev").resolve()
+            if (
+                jdoc.get("task_id") != task_id
+                or jdoc.get("request_version") != req_ver
+                or (j_aid, j_rid) not in evaluated_pairs
+                or jp_abs.parent != expected_run_jev_dir
+            ):
+                jev_ok = False
+                findings.append({"severity": "error", "code": "JEV_ATTRIBUTION_MISMATCH", "message": f"{ref_p}: JEV attribution/location mismatch for {task_id}:v{req_ver}"})
         if total_jev_files == 0 and not referenced_jev_paths:
             jev_ok = False
             findings.append({"severity": "error", "code": "MISSING_REQUIRED_JEV_RECORD", "message": "Task requires JEV evidence (jev_required=true) but no *.jev.yml records exist"})

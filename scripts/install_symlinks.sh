@@ -43,10 +43,16 @@ if [[ "${HARNESS_REL}" == "." ]]; then
 fi
 
 PROD_ABS="$(cd "${PRODUCT_ROOT}" && pwd)"
+PROD_REAL="$(cd "${PRODUCT_ROOT}" && pwd -P)"
 HARNESS_ABS="${PROD_ABS}/${HARNESS_REL}"
 if [[ ! -d "${HARNESS_ABS}" ]]; then
   echo "Harness directory not found: ${HARNESS_ABS}" >&2
   exit 1
+fi
+HARNESS_REAL="$(cd "${HARNESS_ABS}" && pwd -P)"
+if [[ "${HARNESS_REAL}" != "${PROD_REAL}/"* ]]; then
+  echo "Refusing: harness path escapes approved product checkout (${HARNESS_REAL} not inside ${PROD_REAL})" >&2
+  exit 3
 fi
 
 LINK_TARGETS=(
@@ -60,7 +66,7 @@ LINK_TARGETS=(
 is_managed_target() {
   local cur="$1"
   local expected="$2"
-  [[ "${cur}" == "${expected}" || "${cur}" == "../${HARNESS_REL}/"* ]]
+  [[ "${cur}" == "${expected}" ]]
 }
 
 # Pre-flight validation across ALL 5 targets BEFORE any mutation or removal
@@ -68,7 +74,23 @@ for pair in "${LINK_TARGETS[@]}"; do
   LINK_REL="${pair%%:*}"
   SRC_REL="${pair##*:}"
   LINK_ABS="${PROD_ABS}/${LINK_REL}"
+  PARENT_DIR="$(dirname "${LINK_ABS}")"
   TARGET_REL="../${HARNESS_REL}/${SRC_REL}"
+
+  if [[ -L "${PARENT_DIR}" ]]; then
+    echo "Refusing: symlink parent directory not permitted: ${PARENT_DIR} -> $(readlink "${PARENT_DIR}")" >&2
+    exit 3
+  elif [[ -e "${PARENT_DIR}" ]]; then
+    if [[ ! -d "${PARENT_DIR}" ]]; then
+      echo "Refusing: parent path is not a directory: ${PARENT_DIR}" >&2
+      exit 3
+    fi
+    PARENT_REAL="$(cd "${PARENT_DIR}" && pwd -P)"
+    if [[ "${PARENT_REAL}" != "${PROD_REAL}/"* ]]; then
+      echo "Refusing: parent directory escapes product checkout: ${PARENT_REAL}" >&2
+      exit 3
+    fi
+  fi
 
   if [[ "${REMOVE_MODE}" == "true" ]]; then
     if [[ -L "${LINK_ABS}" ]]; then

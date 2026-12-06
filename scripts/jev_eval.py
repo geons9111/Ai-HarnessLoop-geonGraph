@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import sys
+import urllib.error
+import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -225,6 +228,160 @@ def evaluate_judgment(
     return jev_doc, out_path, external_calls
 
 
+def _user_config_dir() -> pathlib.Path:
+    return pathlib.Path.home() / ".config" / "ai-harness"
+
+
+def load_typesafe_api_key() -> Optional[str]:
+    """Load TypeSafe API key from environment or ~/.config/ai-harness/jev.env (never from Git repo)."""
+    for env_name in ("TYPESAFE_API_KEY", "JEV_API_KEY"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+    env_file = _user_config_dir() / "jev.env"
+    if not env_file.is_file():
+        return None
+    for raw_line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() in ("TYPESAFE_API_KEY", "JEV_API_KEY"):
+            cleaned = v.strip().strip('"').strip("'")
+            if cleaned:
+                return cleaned
+    return None
+
+
+def resolve_default_policy_path(repo_root: pathlib.Path, *, live: bool = False) -> pathlib.Path:
+    """Resolve model-policy path: HARNESS_JEV_POLICY > local user policy (when live) > repo default."""
+    env_pol = os.environ.get("HARNESS_JEV_POLICY", "").strip()
+    if env_pol:
+        p = pathlib.Path(env_pol).expanduser()
+        if p.is_file():
+            return p
+    if live:
+        local_pol = _user_config_dir() / "model-policy.local.yml"
+        if local_pol.is_file():
+            return local_pol
+    return repo_root / "config" / "model-policy.yml"
+
+
+def _extract_choice_metrics(
+    *,
+    candidates: List[str],
+    choice_val: Any,
+    confidence_val: Any,
+    probabilities: Any,
+    model_version: str,
+) -> Dict[str, Any]:
+    probs: Dict[str, float] = {}
+    if isinstance(probabilities, dict):
+        for k, v in probabilities.items():
+            try:
+                probs[str(k)] = float(v)
+            except (TypeError, ValueError):
+                pass
+    cand_probs = [probs[c] for c in candidates if c in probs]
+    prob_values = sorted(cand_probs if cand_probs else list(probs.values()), reverse=True)
+    top1 = float(confidence_val) if confidence_val is not None else (prob_values[0] if prob_values else 0.0)
+    margin = (prob_values[0] - prob_values[1]) if len(prob_values) >= 2 else (prob_values[0] if prob_values else top1)
+    return {
+        "candidate": choice_val,
+        "top1_confidence": round(max(0.0, min(1.0, top1)), 6),
+        "margin_top2": round(max(0.0, min(1.0, margin)), 6),
+        "model_version": model_version,
+        "calibration_evidence_ref": None,
+    }
+
+
+def create_typesafe_jev_transport(
+    *,
+    api_key: Optional[str] = None,
+    model: str = "jev-latest",
+    endpoint: str = "https://api.typesafe.ai/v1/systemone",
+    timeout_sec: float = 30.0,
+) -> Callable[[str, Dict[str, Any]], Dict[str, Any]]:
+    """Create live TypeSafe AI Jev transport using official typesafe_sdk or HTTPS fallback."""
+
+    def _transport(method: str, req: Dict[str, Any]) -> Dict[str, Any]:
+        if method != "jev":
+            raise RuntimeError(f"unsupported_live_method:{method}")
+        key = (api_key or load_typesafe_api_key() or "").strip()
+        if not key:
+            raise RuntimeError("typesafe_api_key_missing")
+
+        candidates = [str(c) for c in (req.get("candidates") or [])]
+        if not candidates:
+            raise ValueError("candidates_required")
+        state = json.dumps(req.get("facts", {}), ensure_ascii=False, sort_keys=True)
+        qtype = str(req.get("question_type") or "judgment")
+        instructions = f"Select the best outcome for {qtype} based strictly on the structured facts."
+        criteria = {c: c for c in candidates}
+
+        try:
+            from typesafe_sdk import Choice, TypeSafeClient
+        except ImportError:
+            Choice = None
+            TypeSafeClient = None
+
+        if TypeSafeClient is not None and Choice is not None:
+            with TypeSafeClient(api_key=key, timeout=timeout_sec) as client:
+                resp = client.system_one(
+                    model=model,
+                    state=state,
+                    questions={"judgment": Choice(instructions=instructions, criteria=criteria)},
+                )
+            ans = resp.answers["judgment"]
+            return _extract_choice_metrics(
+                candidates=candidates,
+                choice_val=getattr(ans, "choice", None),
+                confidence_val=getattr(ans, "confidence", None),
+                probabilities=getattr(ans, "probabilities", None),
+                model_version=str(getattr(resp, "model", None) or model),
+            )
+
+        body = json.dumps({
+            "model": model,
+            "state": state,
+            "questions": {
+                "judgment": {
+                    "type": "choice",
+                    "instructions": instructions,
+                    "criteria": criteria,
+                }
+            },
+        }).encode("utf-8")
+        http_req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(http_req, timeout=timeout_sec) as http_resp:
+                data = json.loads(http_resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"typesafe_http_error:{exc.code}") from None
+        ans_d = (data.get("answers") or {}).get("judgment") or {}
+        return _extract_choice_metrics(
+            candidates=candidates,
+            choice_val=ans_d.get("choice"),
+            confidence_val=ans_d.get("confidence"),
+            probabilities=ans_d.get("probabilities"),
+            model_version=str(data.get("model") or model),
+        )
+
+    return _transport
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="GCU3 JEV Hierarchy Evaluator (6.2)")
     parser.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT))
@@ -237,12 +394,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--question-type", default="result_classification")
     parser.add_argument("--candidates-json", required=True)
     parser.add_argument("--facts-json", required=True)
+    parser.add_argument("--policy", default=None)
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--model", default="jev-latest")
     args = parser.parse_args(argv)
+
+    repo_root = pathlib.Path(args.repo_root)
+    pol_path = pathlib.Path(args.policy) if args.policy else resolve_default_policy_path(repo_root, live=args.live)
+    transport_fn = create_typesafe_jev_transport(model=args.model) if args.live else None
 
     facts_obj = json.loads(args.facts_json)
     cands = json.loads(args.candidates_json)
     jdoc, out_p, calls = evaluate_judgment(
-        repo_root=pathlib.Path(args.repo_root),
+        repo_root=repo_root,
         task_root=pathlib.Path(args.task_root),
         task_id=args.task_id,
         request_version=args.request_version,
@@ -253,9 +417,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         candidate_values=cands,
         fact_input_refs=[],
         payload_for_model=facts_obj,
-        transport_fn=None,
+        policy_path=pol_path,
+        transport_fn=transport_fn,
     )
-    print(json.dumps({"ok": True, "jev_path": str(out_p), "route_status": jdoc["route_status"], "external_calls": calls}, indent=2))
+    print(json.dumps({
+        "ok": True,
+        "jev_path": str(out_p),
+        "method": jdoc["method"],
+        "model_name": jdoc["model_name"],
+        "model_version": jdoc["model_version"],
+        "route_status": jdoc["route_status"],
+        "selected_value": jdoc["selected_value"],
+        "probability": jdoc["probability"],
+        "external_calls": calls,
+    }, indent=2))
     return 0
 
 
