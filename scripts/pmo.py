@@ -29,8 +29,109 @@ REPO_ROOT_DEFAULT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import adapter_loader as al  # noqa: E402
 import boundary_runner as br  # noqa: E402
 import contract_validator as cv  # noqa: E402
+
+
+def _resolve_isolation_driver(
+    repo_root: pathlib.Path,
+    isolation_driver: str,
+    adapter_id: Optional[str] = None,
+) -> str:
+    """Resolve effective isolation driver using active adapter runtime.confinement_mode when 'auto'."""
+    if isolation_driver != "auto":
+        return isolation_driver
+    try:
+        adapter = al.load_adapter(repo_root, adapter_id=adapter_id)
+        mode = str(adapter.get("runtime", {}).get("confinement_mode") or "bwrap_if_available")
+    except Exception:
+        return "auto"
+    if mode == "bwrap_required":
+        return "bwrap"
+    if mode == "process_snapshot":
+        return "mock-strict"
+    return "auto"
+
+
+def _is_pid_alive_int(pid: int) -> Optional[bool]:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+                return bool(ok and code.value == 259)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            return None
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+
+
+def _try_reclaim_stale_lock(lock_path: pathlib.Path, stale_after_sec: float) -> bool:
+    """Reclaim .pmo.lock ONLY when holder PID is dead or timestamp/age confirms abandonment."""
+    try:
+        raw = lock_path.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return False
+
+    pid_val: Optional[int] = None
+    ts_dt: Optional[datetime] = None
+    for tok in raw.split():
+        if tok.startswith("pid="):
+            try:
+                pid_val = int(tok.split("=", 1)[1])
+            except ValueError:
+                pass
+        elif tok.startswith("ts="):
+            try:
+                ts_dt = datetime.fromisoformat(tok.split("=", 1)[1].replace("Z", "+00:00"))
+            except ValueError:
+                pass
+
+    should_reclaim = False
+    if pid_val is not None:
+        alive = _is_pid_alive_int(pid_val)
+        if alive is True:
+            return False
+        if alive is False:
+            should_reclaim = True
+        elif ts_dt is not None and (datetime.now(timezone.utc) - ts_dt).total_seconds() >= stale_after_sec:
+            should_reclaim = True
+    else:
+        try:
+            age = time.time() - lock_path.stat().st_mtime
+            if age >= stale_after_sec or (not raw and age >= 1.0):
+                should_reclaim = True
+        except OSError:
+            return False
+
+    if not should_reclaim:
+        return False
+    stale_tmp = lock_path.parent / f".pmo.lock.stale.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    try:
+        os.replace(lock_path, stale_tmp)
+        try:
+            stale_tmp.unlink()
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
 
 
 def _utc_now() -> str:
@@ -65,11 +166,14 @@ def atomic_write_text(path: pathlib.Path, content: str) -> None:
 
 
 @contextlib.contextmanager
-def pmo_lock(task_dir: pathlib.Path, timeout_sec: float = 10.0) -> Iterator[pathlib.Path]:
-    """Cross-platform exclusive lock on .agents/.tasks/<task_id>/.pmo.lock."""
+def pmo_lock(task_dir: pathlib.Path, timeout_sec: float = 10.0, stale_after_sec: float = 300.0) -> Iterator[pathlib.Path]:
+    """Cross-platform exclusive lock on .agents/.tasks/<task_id>/.pmo.lock with stale-lock recovery."""
     task_dir.mkdir(parents=True, exist_ok=True)
     lock_path = task_dir / ".pmo.lock"
-    deadline = time.monotonic() + timeout_sec
+    start = time.monotonic()
+    deadline = start + timeout_sec
+    last_stale_check = start
+    stale_check_interval = min(0.1, max(0.02, timeout_sec * 0.25))
     fd: Optional[int] = None
     while True:
         try:
@@ -78,7 +182,16 @@ def pmo_lock(task_dir: pathlib.Path, timeout_sec: float = 10.0) -> Iterator[path
             os.close(fd)
             fd = None
             break
-        except (FileExistsError, PermissionError):
+        except FileExistsError:
+            now = time.monotonic()
+            if now - last_stale_check >= stale_check_interval:
+                last_stale_check = now
+                if _try_reclaim_stale_lock(lock_path, stale_after_sec):
+                    continue
+            if now >= deadline:
+                raise TimeoutError(f"Timed out acquiring {lock_path}")
+            time.sleep(0.015)
+        except PermissionError:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Timed out acquiring {lock_path}")
             time.sleep(0.015)
@@ -92,10 +205,14 @@ def pmo_lock(task_dir: pathlib.Path, timeout_sec: float = 10.0) -> Iterator[path
     try:
         yield lock_path
     finally:
-        try:
-            lock_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        for _ in range(10):
+            try:
+                lock_path.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                time.sleep(0.005)
+            except OSError:
+                break
 
 
 def _load_events(task_dir: pathlib.Path) -> List[Dict[str, Any]]:
@@ -934,6 +1051,7 @@ def dispatch_reserved(
             results.append({"reservation_key": rkey, "run_id": rid, "state": "dispatched_crashed_before_spawn", "worker_invocations": 0})
         return results
 
+    effective_driver = _resolve_isolation_driver(repo_root, isolation_driver)
     for rkey, aid, sid, rid, attempt_n in to_launch:
         rc, info = br.run_bounded_step(
             repo_root=repo_root,
@@ -943,7 +1061,7 @@ def dispatch_reserved(
             step_id=sid,
             run_id=rid,
             attempt_index=attempt_n,
-            isolation_driver=isolation_driver,
+            isolation_driver=effective_driver,
             worker_cmd=worker_cmd,
         )
         res_path = task_dir / "runs" / rid / "result.yml"
@@ -1267,10 +1385,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if tasks_dir.is_dir():
                     for td in sorted(tasks_dir.iterdir()):
                         if td.is_dir() and (td / "status.yml").is_file():
+                            eff_iso = _resolve_isolation_driver(repo_r, "auto")
                             if not recovered_on_boot:
-                                recover_task(repo_r, repo_r, td.name, isolation_driver="auto")
+                                recover_task(repo_r, repo_r, td.name, isolation_driver=eff_iso)
                             process_inbox(repo_r, repo_r, td.name)
-                            dispatch_reserved(repo_r, repo_r, td.name, isolation_driver="auto")
+                            dispatch_reserved(repo_r, repo_r, td.name, isolation_driver=eff_iso)
                 recovered_on_boot = True
                 time.sleep(args.poll_interval)
         except KeyboardInterrupt:

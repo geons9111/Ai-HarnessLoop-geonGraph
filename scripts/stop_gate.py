@@ -80,6 +80,23 @@ def execute_gate3(
     lint_ok = True
     review_ok = True
     jev_ok = True
+    jev_required = bool(req_doc.get("jev_required") is True)
+    referenced_jev_paths: List[str] = []
+    for doc_name in ("judgment.yml", "task-report.yml"):
+        dp = task_dir / doc_name
+        if dp.is_file():
+            try:
+                ddoc = cv.load_yaml_strict(dp)
+                for jref in ddoc.get("jev_records") or []:
+                    if isinstance(jref, str) and jref.strip():
+                        referenced_jev_paths.append(jref.strip())
+                    elif isinstance(jref, dict) and isinstance(jref.get("path"), str) and jref["path"].strip():
+                        referenced_jev_paths.append(jref["path"].strip())
+            except Exception as exc:
+                jev_ok = False
+                findings.append({"severity": "error", "code": "JEV_REF_PARSE_ERROR", "message": f"{doc_name}: {exc}"})
+    if referenced_jev_paths:
+        jev_required = True
 
     if rs_hash is None or recorded_hash != rs_hash:
         scope_ok = False
@@ -136,15 +153,36 @@ def execute_gate3(
                     "check_name": cname, "assignment_id": aid, "step_id": sid, "run_id": rid, "status": "pass", "path": ref["path"]
                 })
 
-            # Check JEV records under run if any exist
+            # Check JEV records under run if any exist; fail closed when JEV is required or referenced
             jev_dir = task_dir / "runs" / rid / "jev"
-            if jev_dir.is_dir():
-                for jp in sorted(jev_dir.glob("*.jev.yml")):
-                    jdoc = cv.load_yaml_strict(jp)
-                    jerrs = cv.validate_jev_doc(jdoc)
-                    if jerrs or jdoc.get("egress_check", {}).get("blocked"):
-                        jev_ok = False
-                        findings.append({"severity": "error", "code": "JEV_GATE_FAIL", "message": f"{jp.name}: {jerrs or 'blocked_egress'}"})
+            jev_files = sorted(jev_dir.glob("*.jev.yml")) if jev_dir.is_dir() else []
+            for jp in jev_files:
+                jdoc = cv.load_yaml_strict(jp)
+                jerrs = cv.validate_jev_doc(jdoc)
+                if jerrs or jdoc.get("egress_check", {}).get("blocked"):
+                    jev_ok = False
+                    findings.append({"severity": "error", "code": "JEV_GATE_FAIL", "message": f"{jp.name}: {jerrs or 'blocked_egress'}"})
+
+    if jev_required:
+        total_jev_files = 0
+        for r in evaluated_runs:
+            jd = task_dir / "runs" / r["run_id"] / "jev"
+            if jd.is_dir():
+                total_jev_files += len(list(jd.glob("*.jev.yml")))
+        for ref_p in referenced_jev_paths:
+            jp_abs = task_root / ref_p
+            if not jp_abs.is_file():
+                jev_ok = False
+                findings.append({"severity": "error", "code": "MISSING_REQUIRED_JEV_RECORD", "message": f"Referenced JEV record missing: {ref_p}"})
+            else:
+                jdoc = cv.load_yaml_strict(jp_abs)
+                jerrs = cv.validate_jev_doc(jdoc)
+                if jerrs or jdoc.get("egress_check", {}).get("blocked"):
+                    jev_ok = False
+                    findings.append({"severity": "error", "code": "JEV_GATE_FAIL", "message": f"{ref_p}: {jerrs or 'blocked_egress'}"})
+        if total_jev_files == 0 and not referenced_jev_paths:
+            jev_ok = False
+            findings.append({"severity": "error", "code": "MISSING_REQUIRED_JEV_RECORD", "message": "Task requires JEV evidence (jev_required=true) but no *.jev.yml records exist"})
 
     overall = "pass" if (not findings and scope_ok and lint_ok and review_ok and jev_ok) else "fail"
     ev_id = f"GATE3-{int(time.time())}-{uuid.uuid4().hex[:4]}"

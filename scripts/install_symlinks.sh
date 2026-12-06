@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 7.6 install_symlinks.sh — Non-destructive installation of product-repo symlink entrypoints to harness submodule.
-# Respects C10: product repo hosts symlinks only; real files live inside the harness repository.
+# 7.6 install_symlinks.sh — Non-destructive, ownership-verified installation of product-repo symlink entrypoints.
+# Respects C10: product repo hosts symlinks only; performs full pre-flight collision/ownership checks before any write/delete.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,8 +53,49 @@ LINK_TARGETS=(
   ".github/agents:agents"
   ".github/hooks:hooks"
   ".github/skills:skills"
+  ".agents/hooks.json:.agents/hooks.json"
+  ".agents/rules:.agents/rules"
 )
 
+is_managed_target() {
+  local cur="$1"
+  local expected="$2"
+  [[ "${cur}" == "${expected}" || "${cur}" == "../${HARNESS_REL}/"* ]]
+}
+
+# Pre-flight validation across ALL 5 targets BEFORE any mutation or removal
+for pair in "${LINK_TARGETS[@]}"; do
+  LINK_REL="${pair%%:*}"
+  SRC_REL="${pair##*:}"
+  LINK_ABS="${PROD_ABS}/${LINK_REL}"
+  TARGET_REL="../${HARNESS_REL}/${SRC_REL}"
+
+  if [[ "${REMOVE_MODE}" == "true" ]]; then
+    if [[ -L "${LINK_ABS}" ]]; then
+      CUR_TARGET="$(readlink "${LINK_ABS}")"
+      if ! is_managed_target "${CUR_TARGET}" "${TARGET_REL}"; then
+        echo "Refusing to remove foreign symlink not managed by this installer: ${LINK_REL} -> ${CUR_TARGET}" >&2
+        exit 3
+      fi
+    elif [[ -e "${LINK_ABS}" ]]; then
+      echo "Refusing to remove non-symlink existing path: ${LINK_ABS}" >&2
+      exit 3
+    fi
+  else
+    if [[ -L "${LINK_ABS}" ]]; then
+      CUR_TARGET="$(readlink "${LINK_ABS}")"
+      if ! is_managed_target "${CUR_TARGET}" "${TARGET_REL}"; then
+        echo "Refusing to overwrite foreign symlink: ${LINK_REL} -> ${CUR_TARGET}" >&2
+        exit 3
+      fi
+    elif [[ -e "${LINK_ABS}" ]]; then
+      echo "Refusing to overwrite non-symlink existing path: ${LINK_ABS}" >&2
+      exit 3
+    fi
+  fi
+done
+
+# Apply validated changes atomically per entry
 for pair in "${LINK_TARGETS[@]}"; do
   LINK_REL="${pair%%:*}"
   SRC_REL="${pair##*:}"
@@ -66,39 +107,13 @@ for pair in "${LINK_TARGETS[@]}"; do
       rm "${LINK_ABS}"
       echo "Removed symlink: ${LINK_REL}"
     fi
-    continue
-  fi
-
-  mkdir -p "$(dirname "${LINK_ABS}")"
-  if [[ -L "${LINK_ABS}" ]]; then
-    ln -sfn "${TARGET_REL}" "${LINK_ABS}"
-  elif [[ -e "${LINK_ABS}" ]]; then
-    echo "Refusing to overwrite non-symlink existing path: ${LINK_ABS}" >&2
-    exit 3
   else
-    ln -s "${TARGET_REL}" "${LINK_ABS}"
-  fi
-  echo "Installed symlink: ${LINK_REL} -> ${TARGET_REL}"
-done
-
-# .agents/{hooks.json, rules} non-destructive symlinks (do not clobber existing .agents/.tasks)
-if [[ "${REMOVE_MODE}" == "true" ]]; then
-  for sub in "hooks.json" "rules"; do
-    [[ -L "${PROD_ABS}/.agents/${sub}" ]] && rm "${PROD_ABS}/.agents/${sub}" && echo "Removed symlink: .agents/${sub}"
-  done
-else
-  mkdir -p "${PROD_ABS}/.agents"
-  for sub in "hooks.json" "rules"; do
-    LA="${PROD_ABS}/.agents/${sub}"
-    TR="../${HARNESS_REL}/.agents/${sub}"
-    if [[ -L "${LA}" ]]; then
-      ln -sfn "${TR}" "${LA}"
-    elif [[ -e "${LA}" ]]; then
-      echo "Refusing to overwrite non-symlink existing path: ${LA}" >&2
-      exit 3
+    mkdir -p "$(dirname "${LINK_ABS}")"
+    if [[ -L "${LINK_ABS}" ]]; then
+      ln -sfn "${TARGET_REL}" "${LINK_ABS}"
     else
-      ln -s "${TR}" "${LA}"
+      ln -s "${TARGET_REL}" "${LINK_ABS}"
     fi
-    echo "Installed symlink: .agents/${sub} -> ${TR}"
-  done
-fi
+    echo "Installed symlink: ${LINK_REL} -> ${TARGET_REL}"
+  fi
+done

@@ -470,6 +470,43 @@ def _establish_isolation_mode(isolation_driver: str) -> Tuple[bool, str, str]:
     return False, "unisolated_rejected", f"unsupported_isolation_driver:{isolation_driver}"
 
 
+def _build_bwrap_bind_args(
+    task_root: pathlib.Path,
+    run_dir: pathlib.Path,
+    ctx_path: pathlib.Path,
+    step_scopes: List[str],
+) -> Tuple[List[str], List[pathlib.Path]]:
+    """Build Linux bwrap bind arguments cleanly; single-file scopes NEVER widen to parent directory."""
+    bwrap_cmd: List[str] = [
+        "bwrap",
+        "--die-with-parent",
+        "--unshare-net",
+        "--ro-bind", "/", "/",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--tmpfs", "/tmp",
+        "--bind", str(run_dir), str(run_dir),
+        "--ro-bind", str(ctx_path), str(ctx_path),
+    ]
+    precreated_files: List[pathlib.Path] = []
+    for sp in step_scopes:
+        pref = _strip_harness_prefix(_scope_prefix(sp)).strip("/")
+        if not pref:
+            continue
+        wpath = task_root / pref
+        if not sp.endswith(("/**", "/*")) and "." in wpath.name and not wpath.is_dir():
+            wpath.parent.mkdir(parents=True, exist_ok=True)
+            if not wpath.exists():
+                wpath.touch(exist_ok=False)
+                precreated_files.append(wpath)
+            target_bind = wpath
+        else:
+            wpath.mkdir(parents=True, exist_ok=True)
+            target_bind = wpath
+        bwrap_cmd.extend(["--bind", str(target_bind), str(target_bind)])
+    return bwrap_cmd, precreated_files
+
+
 def run_bounded_step(
     *,
     repo_root: pathlib.Path,
@@ -706,30 +743,9 @@ def run_bounded_step(
 
     if worker_cmd:
         eff_timeout = timeout_seconds or (int(step.get("timeout_minutes", 20)) * 60)
+        precreated_files: List[pathlib.Path] = []
         if iso_mode == "worktree_ro_bind":
-            # Linux bubblewrap confinement: ro-bind filesystem, rw-bind only write_scope & run_dir
-            bwrap_cmd = [
-                "bwrap",
-                "--die-with-parent",
-                "--unshare-net",
-                "--ro-bind", "/", "/",
-                "--dev", "/dev",
-                "--proc", "/proc",
-                "--tmpfs", "/tmp",
-                "--bind", str(run_dir), str(run_dir),
-                "--ro-bind", str(ctx_path), str(ctx_path),
-            ]
-            for sp in step_scopes:
-                pref = _strip_harness_prefix(_scope_prefix(sp)).strip("/")
-                if pref:
-                    wpath = task_root / pref
-                    if not sp.endswith(("/**", "/*")) and "." in wpath.name and not wpath.is_dir():
-                        wpath.parent.mkdir(parents=True, exist_ok=True)
-                        target_bind = wpath if wpath.exists() else wpath.parent
-                    else:
-                        wpath.mkdir(parents=True, exist_ok=True)
-                        target_bind = wpath
-                    bwrap_cmd.extend(["--bind", str(target_bind), str(target_bind)])
+            bwrap_cmd, precreated_files = _build_bwrap_bind_args(task_root, run_dir, ctx_path, step_scopes)
             bwrap_cmd.extend(["--", "bash", "-lc", worker_cmd])
             proc_args: Any = bwrap_cmd
             use_shell = False
@@ -751,6 +767,13 @@ def run_bounded_step(
         except subprocess.TimeoutExpired:
             timed_out = True
             exit_code = None
+        finally:
+            for p_pre in precreated_files:
+                try:
+                    if p_pre.is_file() and p_pre.stat().st_size == 0:
+                        p_pre.unlink()
+                except OSError:
+                    pass
 
     after_snap = _snapshot_tree(task_root)
     raw_changed = _diff_snapshots(before_snap, after_snap)

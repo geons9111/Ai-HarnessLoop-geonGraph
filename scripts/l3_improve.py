@@ -117,8 +117,27 @@ def process_l3_decision(
     attempted = list(entry.get("attempted_rerun_ids") or [entry.get("origin_run_id")])
 
     def _do_rollback(reason: str) -> str:
-        if rollback_fn is not None:
-            rollback_fn(prev_ver)
+        if rollback_fn is None:
+            entry["status"] = "rollback_failed"
+            entry["rollback_error"] = "rollback_fn_not_provided"
+            entry["rerun_accepted_under_original_criteria"] = False
+            entry["rollback_reason"] = reason
+            return "waiting_human"
+        try:
+            rb_res = rollback_fn(prev_ver)
+            rb_ok = True if rb_res is None else bool(rb_res)
+        except Exception as exc:
+            entry["status"] = "rollback_failed"
+            entry["rollback_error"] = str(exc)
+            entry["rerun_accepted_under_original_criteria"] = False
+            entry["rollback_reason"] = reason
+            return "waiting_human"
+        if not rb_ok:
+            entry["status"] = "rollback_failed"
+            entry["rollback_error"] = "rollback_returned_false"
+            entry["rerun_accepted_under_original_criteria"] = False
+            entry["rollback_reason"] = reason
+            return "waiting_human"
         entry["status"] = "rolled_back"
         entry["applied_version"] = prev_ver
         entry["rerun_accepted_under_original_criteria"] = False
@@ -136,9 +155,11 @@ def process_l3_decision(
             raise ValueError(f"Adopted improvement requires valid new_run_id matching ^RUN-[0-9]{{3}}$, got {new_run_id!r}")
         if new_run_id == entry.get("origin_run_id") or new_run_id in attempted:
             raise ValueError(f"Adopted improvement MUST allocate an unused new_run_id (attempted={attempted}): {new_run_id}")
+        if apply_fn is None or rerun_fn is None:
+            raise ValueError("adopt requires explicit apply_fn and rerun_fn evidence (no default True)")
 
         try:
-            applied_ok = bool(apply_fn(cand_ver)) if apply_fn is not None else True
+            applied_ok = bool(apply_fn(cand_ver))
         except Exception as exc:
             applied_ok = False
             apply_err = str(exc)
@@ -152,7 +173,7 @@ def process_l3_decision(
             entry["attempted_rerun_ids"] = attempted
             entry["rerun_with_new_run_id"] = new_run_id
             try:
-                rerun_ok = bool(rerun_fn(new_run_id)) if rerun_fn is not None else True
+                rerun_ok = bool(rerun_fn(new_run_id))
             except Exception as exc:
                 rerun_ok = False
                 rerun_err = str(exc)

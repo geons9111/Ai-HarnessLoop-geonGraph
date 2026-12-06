@@ -96,11 +96,25 @@ class TestStep7ToolAcquireAndL3(unittest.TestCase):
         self.assertFalse(ok_sha)
         self.assertIn("candidate_sha256_mismatch", msg_sha)
 
-        # 5. Valid Stage 1 -> Valid Stage 2 -> registered manifest valid against validate_tool_manifest!
+        # 5a. Syntax-only check WITHOUT OS isolation trial_fn MUST NOT grant isolation_verified or Stage 2 promotion
+        ok_syn, msg_syn, _ = ta.verify_candidate_in_sandbox(
+            ledger, candidate_id=cid,
+            trial_approval={"approved": True, "approved_by": "user"}, sandbox_dir=root / "sb",
+            fetch_fn=lambda u: payload, trial_fn=None,
+        )
+        self.assertFalse(ok_syn)
+        self.assertEqual(msg_syn, "real_os_isolation_evidence_required")
+        ok_syn_prom, _, _ = ta.promote_candidate_to_registered(
+            ledger, repo_root=fake_repo, candidate_id=cid,
+            pm_approval={"approved": True, "approved_by": "pm"}, regression_evidence_ref="tests/ref.py",
+        )
+        self.assertFalse(ok_syn_prom)
+
+        # 5b. Valid Stage 1 (explicit isolated trial_fn=True) -> Valid Stage 2 -> registered manifest valid!
         ok_sb, _, _ = ta.verify_candidate_in_sandbox(
             ledger, candidate_id=cid,
             trial_approval={"approved": True, "approved_by": "user"}, sandbox_dir=root / "sb",
-            fetch_fn=lambda u: payload,
+            fetch_fn=lambda u: payload, trial_fn=lambda sb_path: sb_path.is_file(),
         )
         self.assertTrue(ok_sb)
         ok_reg, _, mpath = ta.promote_candidate_to_registered(

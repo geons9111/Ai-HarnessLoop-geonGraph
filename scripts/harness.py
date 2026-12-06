@@ -192,6 +192,7 @@ def pre_launch_check(
 
     idx = inv.get("target_script_arg_index")
     args_list = list(inv["args"])
+    verified_exec_path: Optional[pathlib.Path] = None
     if idx is not None:
         if not isinstance(idx, int) or idx < 0 or idx >= len(args_list):
             return False, "invalid_target_script_arg_index", [], repo_root
@@ -203,10 +204,10 @@ def pre_launch_check(
         actual_sha = cv.file_raw_sha256(script_path)
         args_list[idx] = str(script_path)
     else:
-        exec_path = resolve_harness_path(repo_root, inv["executable"], adapter_id=adapter_id)
-        if exec_path != src_vpath or exec_path != op_vpath or not exec_path.is_file():
+        verified_exec_path = resolve_harness_path(repo_root, inv["executable"], adapter_id=adapter_id)
+        if verified_exec_path != src_vpath or verified_exec_path != op_vpath or not verified_exec_path.is_file():
             return False, "pre_launch_vendor_path_mismatch", [], repo_root
-        actual_sha = cv.file_raw_sha256(exec_path)
+        actual_sha = cv.file_raw_sha256(verified_exec_path)
 
     if (
         cv.is_placeholder_sha256(src.get("sha256"))
@@ -236,7 +237,10 @@ def pre_launch_check(
     else:
         args_list.extend(["--repo-root", str(repo_root)])
 
-    executable = sys.executable if inv["executable"] == "python3" else inv["executable"]
+    if verified_exec_path is not None:
+        executable = str(verified_exec_path)
+    else:
+        executable = sys.executable if inv["executable"] == "python3" else inv["executable"]
     argv = [executable, *args_list]
     out_schema_path = repo_root / inv["output_schema_ref"]
     return True, "ok", argv, out_schema_path

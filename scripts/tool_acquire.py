@@ -189,19 +189,36 @@ def verify_candidate_in_sandbox(
         return False, "sandbox_path_escape_rejected", cand
     cand_file.write_bytes(raw_bytes)
 
-    # Execute isolated trial (custom trial_fn or deterministic Python syntax verification)
-    try:
-        if trial_fn is not None:
-            trial_ok = bool(trial_fn(cand_file))
-        else:
+    # Execute isolated trial (syntax check alone NEVER proves OS isolation!)
+    if trial_fn is None:
+        try:
             ast.parse(raw_bytes.decode("utf-8"))
-            trial_ok = True
+            syntax_err: Optional[str] = None
+        except Exception as exc:
+            syntax_err = str(exc)
+        cand["approval"]["status"] = "sandbox_syntax_only" if syntax_err is None else "sandbox_failed"
+        cand["sandbox_evidence"] = {
+            "sandbox_path": str(cand_file),
+            "actual_sha256": actual_sha,
+            "syntax_verified": syntax_err is None,
+            "isolation_verified": False,
+            "product_code_provided": False,
+            "credentials_provided": False,
+            **({"trial_error": syntax_err} if syntax_err else {}),
+        }
+        save_ledger(ledger_path, ledger)
+        reason = "real_os_isolation_evidence_required" if syntax_err is None else f"sandbox_syntax_error:{syntax_err}"
+        return False, reason, cand
+
+    try:
+        trial_ok = bool(trial_fn(cand_file))
     except Exception as exc:
         trial_ok = False
         cand["approval"]["status"] = "sandbox_failed"
         cand["sandbox_evidence"] = {
             "sandbox_path": str(cand_file),
             "actual_sha256": actual_sha,
+            "syntax_verified": False,
             "isolation_verified": False,
             "trial_error": str(exc),
         }
@@ -213,6 +230,7 @@ def verify_candidate_in_sandbox(
         cand["sandbox_evidence"] = {
             "sandbox_path": str(cand_file),
             "actual_sha256": actual_sha,
+            "syntax_verified": False,
             "isolation_verified": False,
         }
         save_ledger(ledger_path, ledger)
@@ -227,6 +245,7 @@ def verify_candidate_in_sandbox(
     cand["sandbox_evidence"] = {
         "sandbox_path": str(cand_file),
         "actual_sha256": actual_sha,
+        "syntax_verified": True,
         "isolation_verified": True,
         "product_code_provided": False,
         "credentials_provided": False,
