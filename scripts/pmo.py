@@ -61,6 +61,7 @@ def _resolve_isolation_driver(
     return isolation_driver
 
 
+_WIN_LOCK_OFFSET = 4096
 _INPROC_LOCK_GUARD = threading.Lock()
 _INPROC_LOCKS: Dict[str, threading.Lock] = {}
 
@@ -127,7 +128,7 @@ def pmo_lock(task_dir: pathlib.Path, timeout_sec: float = 10.0, stale_after_sec:
         while True:
             try:
                 if os.name == "nt":
-                    os.lseek(fd, 0, os.SEEK_SET)
+                    os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 else:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -156,7 +157,7 @@ def pmo_lock(task_dir: pathlib.Path, timeout_sec: float = 10.0, stale_after_sec:
                 if os_locked:
                     try:
                         if os.name == "nt":
-                            os.lseek(fd, 0, os.SEEK_SET)
+                            os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
                             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
                         else:
                             fcntl.flock(fd, fcntl.LOCK_UN)
