@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Project Adapter Loader for the Generic AI Harness Loop.
+"""Project & Runtime Adapter Loader for the Generic AI Harness Loop.
 
-Resolves project-specific settings (submodule relative path, protected directory
-prefixes, long-running build hints, post-build checks) cleanly from adapters/<id>/adapter.yml
-without hardcoding project semantics in the core.
+Resolves project-specific settings and OS/runtime policies (submodule relative path,
+protected directory prefixes, bwrap confinement policy, daemon manager, shell,
+long-running build hints, post-build checks) cleanly from adapters/<id>/adapter.yml
+without hardcoding environment assumptions in the core.
 """
 from __future__ import annotations
 
@@ -12,6 +13,14 @@ import pathlib
 from typing import Any, Dict, List, Optional
 
 import yaml
+
+DEFAULT_RUNTIME: Dict[str, Any] = {
+    "os": "auto",
+    "confinement_mode": "bwrap_if_available",
+    "daemon_manager": "manual",
+    "shell": "sh",
+    "symlink_strategy": "direct_path",
+}
 
 DEFAULT_ADAPTER: Dict[str, Any] = {
     "schema_version": "1.0",
@@ -29,6 +38,7 @@ DEFAULT_ADAPTER: Dict[str, Any] = {
     ],
     "long_running_build_hints": [],
     "post_build_checks": [],
+    "runtime": dict(DEFAULT_RUNTIME),
 }
 
 
@@ -62,18 +72,24 @@ def resolve_adapter_id(repo_root: pathlib.Path, adapter_id: Optional[str] = None
 
 
 def load_adapter(repo_root: pathlib.Path, adapter_id: Optional[str] = None) -> Dict[str, Any]:
-    """Load adapter definition merged over DEFAULT_ADAPTER; raises FileNotFoundError if unknown."""
+    """Load adapter definition merged over DEFAULT_ADAPTER (including runtime defaults)."""
     repo_root = repo_root.resolve()
     chosen = resolve_adapter_id(repo_root, adapter_id=adapter_id)
     apath = repo_root / "adapters" / chosen / "adapter.yml"
     if not apath.is_file():
         if chosen == "default":
-            return dict(DEFAULT_ADAPTER)
+            out = dict(DEFAULT_ADAPTER)
+            out["runtime"] = dict(DEFAULT_RUNTIME)
+            return out
         raise FileNotFoundError(f"Unknown harness adapter '{chosen}': missing {apath}")
     doc = yaml.safe_load(apath.read_text(encoding="utf-8"))
     if not isinstance(doc, dict):
         raise ValueError(f"Adapter manifest must be a YAML mapping: {apath}")
     merged = dict(DEFAULT_ADAPTER)
     merged.update(doc)
+    rt = dict(DEFAULT_RUNTIME)
+    if isinstance(doc.get("runtime"), dict):
+        rt.update(doc["runtime"])
+    merged["runtime"] = rt
     merged["adapter_id"] = str(merged.get("adapter_id") or chosen)
     return merged

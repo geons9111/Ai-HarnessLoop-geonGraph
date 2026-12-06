@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turnkey Linux / Azure VM Live Runtime Verification Script (Generic Core + Project Adapter)
+# Turnkey Linux / WSL / Azure VM Live Runtime Verification Script (Generic Core + Project Adapter)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,7 +24,15 @@ print(al.resolve_adapter_id(pathlib.Path(sys.argv[2])))
 ' "${SCRIPT_DIR}" "${HARNESS_ROOT}")"
 fi
 
-echo "=== [1/6] Full Python unittest suite (adapter=${ADAPTER_ID}) ==="
+CONFINEMENT_MODE="$(python3 -c '
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import adapter_loader as al
+cfg = al.load_adapter(pathlib.Path(sys.argv[2]), adapter_id=sys.argv[3])
+print(cfg.get("runtime", {}).get("confinement_mode", "bwrap_if_available"))
+' "${SCRIPT_DIR}" "${HARNESS_ROOT}" "${ADAPTER_ID}")"
+
+echo "=== [1/6] Full Python unittest suite (adapter=${ADAPTER_ID}, confinement=${CONFINEMENT_MODE}) ==="
 cd "${HARNESS_ROOT}"
 python3 -m unittest discover -s tests -v
 
@@ -32,12 +40,22 @@ echo "=== [2/6] Harness tool/skill self-diagnostics & Gate 4 pre-commit ==="
 python3 scripts/check_team_harness.py --selftest
 python3 .githooks/pre-commit --adapter "${ADAPTER_ID}"
 
-echo "=== [3/6] Check Linux bubblewrap availability (SOL-01 / HRN-REQ-018) ==="
-if ! command -v bwrap >/dev/null 2>&1; then
-  echo "ERROR: bwrap is required on Azure VM for Hook-independent confinement" >&2
-  exit 3
+echo "=== [3/6] Check OS confinement availability (${CONFINEMENT_MODE}) ==="
+if [[ "${CONFINEMENT_MODE}" == "bwrap_required" ]]; then
+  if ! command -v bwrap >/dev/null 2>&1; then
+    echo "ERROR: bwrap is required under adapter=${ADAPTER_ID} (runtime.confinement_mode=bwrap_required)" >&2
+    exit 3
+  fi
+  bwrap --version
+elif [[ "${CONFINEMENT_MODE}" == "bwrap_if_available" ]]; then
+  if command -v bwrap >/dev/null 2>&1; then
+    bwrap --version
+  else
+    echo "WARN: bwrap not installed (continuing under adapter=${ADAPTER_ID}, confinement_mode=bwrap_if_available)"
+  fi
+else
+  echo "INFO: confinement_mode=${CONFINEMENT_MODE}; skipping Linux bwrap check"
 fi
-bwrap --version
 
 echo "=== [4/6] systemd user unit syntax check (if available) ==="
 if command -v systemd-analyze >/dev/null 2>&1; then
@@ -59,7 +77,7 @@ if [[ -n "${PRODUCT_ROOT}" && -d "${PRODUCT_ROOT}" ]]; then
       fi
     done
   else
-    echo "=== [6/6] Adapter post-build checks (adapter=${ADAPTER_ID}: none for Doxygen) ==="
+    echo "=== [6/6] Adapter post-build checks (adapter=${ADAPTER_ID}: none) ==="
   fi
 fi
 

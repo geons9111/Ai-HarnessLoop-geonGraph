@@ -12,3 +12,9 @@ approved_product_symlink_roots:
   - "AGENTS.md"
 long_running_build_hints: []
 post_build_checks: []
+runtime:
+  os: "auto"
+  confinement_mode: "bwrap_if_available"
+  daemon_manager: "manual"
+  shell: "sh"
+  symlink_strategy: "direct_path"

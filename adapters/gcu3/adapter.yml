@@ -24,3 +24,9 @@ long_running_build_hints:
   - "bitbake"
 post_build_checks:
   - "adapters/gcu3/check_doxygen_exclusion.py"
+runtime:
+  os: "linux"
+  confinement_mode: "bwrap_required"
+  daemon_manager: "systemd_user"
+  shell: "bash"
+  symlink_strategy: "posix_symlink"

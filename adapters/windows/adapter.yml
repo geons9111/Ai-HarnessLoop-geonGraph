@@ -1,0 +1,20 @@
+schema_version: "1.0"
+adapter_id: windows
+display_name: "Windows Standalone Adapter"
+product_repo_name: null
+harness_rel: "."
+forbidden_product_prefixes: []
+approved_product_symlink_roots:
+  - ".github/agents"
+  - ".github/hooks"
+  - ".github/skills"
+  - ".agents"
+  - "AGENTS.md"
+long_running_build_hints: []
+post_build_checks: []
+runtime:
+  os: "windows"
+  confinement_mode: "process_snapshot"
+  daemon_manager: "background_python"
+  shell: "powershell"
+  symlink_strategy: "direct_path"

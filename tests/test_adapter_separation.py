@@ -37,8 +37,15 @@ def _load_gate4():
 class TestAdapterSeparation(unittest.TestCase):
     def test_adapters_discovered_and_cli_inspectable(self) -> None:
         adapters = al.list_adapters(REPO_ROOT)
-        self.assertIn("default", adapters)
-        self.assertIn("gcu3", adapters)
+        expected_adapters = {
+            "default": ("auto", "bwrap_if_available", "manual", "sh", "direct_path"),
+            "gcu3": ("linux", "bwrap_required", "systemd_user", "bash", "posix_symlink"),
+            "linux-vm": ("linux", "bwrap_required", "systemd_user", "bash", "posix_symlink"),
+            "wsl": ("wsl", "bwrap_if_available", "systemd_user_optional", "bash", "posix_symlink"),
+            "windows": ("windows", "process_snapshot", "background_python", "powershell", "direct_path"),
+        }
+        for aid in expected_adapters:
+            self.assertIn(aid, adapters)
         self.assertEqual(al.resolve_adapter_id(REPO_ROOT), "default")
 
         p_list = subprocess.run(
@@ -48,17 +55,26 @@ class TestAdapterSeparation(unittest.TestCase):
         self.assertEqual(p_list.returncode, 0, msg=p_list.stderr)
         data_list = json.loads(p_list.stdout)
         self.assertEqual(data_list["active_adapter"], "default")
-        self.assertIn("gcu3", data_list["adapters"])
+        for aid in expected_adapters:
+            self.assertIn(aid, data_list["adapters"])
 
-        p_show = subprocess.run(
-            [sys.executable, str(SCRIPTS_DIR / "harness.py"), "adapter", "show", "--adapter", "gcu3"],
-            capture_output=True, text=True, check=False,
-        )
-        self.assertEqual(p_show.returncode, 0, msg=p_show.stderr)
-        data_show = json.loads(p_show.stdout)
-        self.assertEqual(data_show["adapter_id"], "gcu3")
-        self.assertIn("00_", data_show["forbidden_product_prefixes"])
-        self.assertIn("adapters/gcu3/check_doxygen_exclusion.py", data_show["post_build_checks"])
+        for aid, (exp_os, exp_conf, exp_daemon, exp_shell, exp_sym) in expected_adapters.items():
+            p_show = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "harness.py"), "adapter", "show", "--adapter", aid],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(p_show.returncode, 0, msg=p_show.stderr)
+            data_show = json.loads(p_show.stdout)
+            self.assertEqual(data_show["adapter_id"], aid)
+            rt = data_show.get("runtime", {})
+            self.assertEqual(rt.get("os"), exp_os, msg=f"{aid} runtime.os")
+            self.assertEqual(rt.get("confinement_mode"), exp_conf, msg=f"{aid} runtime.confinement_mode")
+            self.assertEqual(rt.get("daemon_manager"), exp_daemon, msg=f"{aid} runtime.daemon_manager")
+            self.assertEqual(rt.get("shell"), exp_shell, msg=f"{aid} runtime.shell")
+            self.assertEqual(rt.get("symlink_strategy"), exp_sym, msg=f"{aid} runtime.symlink_strategy")
+            if aid == "gcu3":
+                self.assertIn("00_", data_show["forbidden_product_prefixes"])
+                self.assertIn("adapters/gcu3/check_doxygen_exclusion.py", data_show["post_build_checks"])
 
     def test_gate4_custom_adapter_isolation_without_core_edits(self) -> None:
         g4 = _load_gate4()
@@ -128,6 +144,11 @@ class TestAdapterSeparation(unittest.TestCase):
             "adapters/gcu3/check_doxygen_exclusion.py",
             "adapters/gcu3/extract_vm_legacy_readonly.sh",
             "adapters/default/adapter.yml",
+            "adapters/linux-vm/adapter.yml",
+            "adapters/wsl/adapter.yml",
+            "adapters/windows/adapter.yml",
+            "adapters/windows/pmo.ps1",
+            "adapters/windows/verify_on_windows.ps1",
         ]
         for rel in expected_present:
             self.assertTrue((REPO_ROOT / rel).is_file(), msg=f"Missing refactored file: {rel}")
