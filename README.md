@@ -1,12 +1,12 @@
-# GCU3 AI Harness（`90_common/devenv-ai-harness/`）契約・ID 正本 README
+# AI Harness Loop（汎用コア ＋ プロジェクトアダプタ構成）契約・ID 正本 README
 
 | 項目 | 内容 |
 |---|---|
-| 状態 | 完了（DR PASS・Sol 確認済み、v4.1。ST/SC/RG・VM 実機・外部承認は後続段階で検証） |
+| 状態 | 完了（DR PASS・v4.1 + 汎用コア／アダプタ分離完了） |
 | 位置付け | **ハーネスの ID・契約キー・型・状態値・書込み主体・完了遷移条件の正本（C4・C7・C10）** |
-| 配置 | 製品リポジトリ `devenv-yoctoproject-platform` に組み込む独立 Git submodule `90_common/devenv-ai-harness/` |
-| 上位設計 | `architecture.md`（v3・DR PASS）、`docs/harness-requirements.md`（v3.1・DR PASS） |
-| 適用境界 | 製品の A-SPICE ID 体系・追跡表・Doxygen ポータルには登録しない。製品リポジトリ側の変更は承認済み設置点（symlink・`AGENTS.md` 参照）と submodule 固定コミット参照に限定する（`HRN-REQ-002`・10.3 の事前承認済み Doxygen 例外を除く） |
+| 構成 | 汎用ハーネスコア（`scripts/harness.py`, `adapters/default/adapter.yml`）とプロジェクトアダプタ（`adapters/<project>/adapter.yml`。GCU3 向け配置例：`devenv-yoctoproject-platform` 配下 `90_common/devenv-ai-harness/` ＋ `adapters/gcu3/`） |
+| 上位設計 | `architecture.md`、`docs/harness-requirements.md`（v3.1） |
+| 適用境界 | 各プロジェクトの保護対象（例：GCU3 アダプタでは製品 A-SPICE ID 体系・追跡表・`00_`〜`80_`・Doxygen ポータル）への混入を禁止する（`adapters/<id>/adapter.yml` で定義） |
 
 > **C4 変更順序規則**：すべての契約スキーマ・検査スクリプト・テンプレートの変更は、必ず本書（`README.md`）と `templates/` の共通テンプレート・スキーマを先に更新してから実装へ反映する。AI 別様式の新設は禁止し、全 AI（Antigravity / GitHub Copilot / VM Copilot CLI）で単一様式を使用する。
 

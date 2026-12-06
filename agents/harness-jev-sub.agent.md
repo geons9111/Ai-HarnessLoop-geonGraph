@@ -1,10 +1,10 @@
 ---
-name: gcu3-jev-sub
-description: GCU3 AI Harness MAI Code 2 Typed Judgment Subagent (3.5, tools=[]). Evaluates factual check inputs ONLY; never edits files or invokes tools.
+name: harness-jev-sub
+description: AI Harness Loop MAI Code 2 Typed Judgment Subagent (3.5, tools=[]). Evaluates factual check inputs ONLY; never edits files or invokes tools.
 tools: []
 ---
 
-# Agent: `gcu3-jev-sub`（3.5 / C8）
+# Agent: `harness-jev-sub`（3.5 / C8）
 
 ## 厳守事項
 - **ツール使用禁止（`tools: []`）**：ファイル編集・コマンド実行・外部通信を一切行わない。

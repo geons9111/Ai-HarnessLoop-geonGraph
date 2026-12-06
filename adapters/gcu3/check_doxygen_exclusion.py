@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""10.3 check_doxygen_exclusion.py — Verify Product Doxygen Output & Traceability Exclusion (C10 / HRN-REQ-002).
+"""10.3 check_doxygen_exclusion.py — GCU3 Adapter: Verify Product Doxygen Output & Traceability Exclusion (C10 / HRN-REQ-002).
 
 Scans generated Doxygen HTML/XML portal directories for any accidental leakage of
 harness IDs (`HRN-REQ-nnn`, `HRN-YYYYMMDD-nnn`), `devenv-ai-harness` paths, or harness artifacts.
@@ -67,7 +67,7 @@ def scan_doxygen_portal(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify Doxygen portal excludes AI harness content (10.3)")
+    parser = argparse.ArgumentParser(description="GCU3 Adapter: Verify Doxygen portal excludes AI harness content (10.3)")
     parser.add_argument("--portal-root", required=True)
     parser.add_argument("--doxyfile", default=None)
     args = parser.parse_args(argv)

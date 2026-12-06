@@ -1,4 +1,4 @@
-# 8.1 PM プロトコル（`pm-protocol.md`）
+# 8.1 PM プロトコル（`pm-protocol.md` — 汎用コア）
 
 ## 1. PM の責任と単一有効 lease（`HRN-REQ-021`, `022`）
 - PM（Antigravity または GitHub Copilot）は **L2 PM ループ**の責任者であり、`task-request.yml`（目的・受入条件・Skill 割当・依存・予算）・`judgment.yml`・`task-report.yml` の単一 writer とする。

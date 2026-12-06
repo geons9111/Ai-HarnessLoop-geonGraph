@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Harness Loop PMO Daemon (2.6)
+After=default.target
+
+[Service]
+Type=simple
+Environment=HARNESS_ROOT=%h/ai-harness-loof
+Environment=HARNESS_ADAPTER=default
+EnvironmentFile=-%h/.config/ai-harness/env
+WorkingDirectory=%h
+ExecStart=/usr/bin/env bash -lc 'exec python3 "${HARNESS_ROOT}/scripts/pmo.py" daemon --repo-root "${HARNESS_ROOT}" --poll-interval 2.0'
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

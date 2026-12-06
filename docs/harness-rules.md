@@ -1,6 +1,6 @@
-# 8.3 GCU3 AI Harness 運正規則文書（製品 AGENTS.md からの参照先・第5節 A 案移管済み）
+# 8.3 AI Harness Loop 規則文書（製品 AGENTS.md からの参照先・第5節 A 案移管済み）
 
-本書は独立 submodule `90_common/devenv-ai-harness/` 内のハーネス規則正本であり、製品側 `AGENTS.md` は本書への最小参照のみを保持する（C10）。
+本書はハーネス本体内の汎用規則正本であり、プロジェクト固有の配置・保護規約は `adapters/<project>/adapter.yml`（例：`adapters/gcu3/adapter.yml`）で定義する。製品側 `AGENTS.md` は本書への最小参照のみを保持する（C10）。
 
 ## 第5節「判断」改訂（A 案・旧 00_作成目録 §6 より移管完了）
 

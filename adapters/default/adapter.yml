@@ -1,0 +1,14 @@
+schema_version: "1.0"
+adapter_id: default
+display_name: "Generic AI Harness Loop"
+product_repo_name: null
+harness_rel: "."
+forbidden_product_prefixes: []
+approved_product_symlink_roots:
+  - ".github/agents"
+  - ".github/hooks"
+  - ".github/skills"
+  - ".agents"
+  - "AGENTS.md"
+long_running_build_hints: []
+post_build_checks: []

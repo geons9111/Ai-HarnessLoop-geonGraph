@@ -1,6 +1,6 @@
-# GCU3 AI Harness スキル・ツール登録台帳（索引正本、5.1）
+# AI Harness Loop スキル・ツール登録台帳（索引正本、5.1）
 
-本書はハーネス配下の全登録ローカルツールおよび Skill の用途・入口を管理する正本索引である。各ツールの機械可読仕様は `tools/manifests/<tool_id>.manifest.yml` に配置し、`gcu3 tool list / describe / run` を共通入口とする。
+本書はハーネス配下の全登録ローカルツールおよび Skill の用途・入口を管理する正本索引である。各ツールの機械可読仕様は `tools/manifests/<tool_id>.manifest.yml` に配置し、`harness tool list / describe / run`（互換別名：`gcu3`）を共通入口とする。
 
 ## 登録ツール一覧
 

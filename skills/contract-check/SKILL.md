@@ -19,9 +19,9 @@ requires_tools:
 - 割当単位で初回1回＋改善再試行最大3回（計最大4 `run_id`）の L1 Skill 内部ループを管理し、上限超過・範囲拡大・他 Skill 影響・権限外操作は PM へエスカレーションする。
 
 ## 実行手順（MCP なしローカルツール呼出し）
-1. `gcu3 tool list` で登録済みツールを確認する。
-2. `gcu3 tool describe check_team_harness` および `gcu3 tool describe contract_validator` で入出力スキーマ・権限・版を確認する。
+1. `harness tool list` で登録済みツールを確認する。
+2. `harness tool describe check_team_harness` および `harness tool describe contract_validator` で入出力スキーマ・権限・版を確認する。
 3. 以下の順序でツールを実行し、`templates/check.schema.json` に合格する `check.json` 出力を取得する：
-   - `python scripts/gcu3.py tool run check_team_harness --role skill_leader --version-pin 1.0.0 --input-json '{"selftest": true}'`
-   - `python scripts/gcu3.py tool run contract_validator --role skill_leader --version-pin 1.0.0 --input-json '{"selftest": true}'`
+   - `python scripts/harness.py tool run check_team_harness --role skill_leader --version-pin 1.0.0 --input-json '{"selftest": true}'`
+   - `python scripts/harness.py tool run contract_validator --role skill_leader --version-pin 1.0.0 --input-json '{"selftest": true}'`
 4. 未登録ツールの事実推測・必須検査省略は禁止。失敗時は `failure_classification` を記録して L1 計画調整または PM エスカレーションを行う。

@@ -1,24 +1,45 @@
 #!/usr/bin/env bash
-# 7.6 install_symlinks.sh — Non-destructive installation of product-repo symlink entrypoints to submodule.
-# Respects C10: product repo hosts symlinks only; real files live inside 90_common/devenv-ai-harness/.
+# 7.6 install_symlinks.sh — Non-destructive installation of product-repo symlink entrypoints to harness submodule.
+# Respects C10: product repo hosts symlinks only; real files live inside the harness repository.
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PRODUCT_ROOT=""
 HARNESS_REL="90_common/devenv-ai-harness"
+HARNESS_REL_SET="false"
+ADAPTER_ID=""
 REMOVE_MODE="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --product-root) PRODUCT_ROOT="$2"; shift 2 ;;
-    --harness-rel) HARNESS_REL="$2"; shift 2 ;;
+    --harness-rel) HARNESS_REL="$2"; HARNESS_REL_SET="true"; shift 2 ;;
+    --adapter) ADAPTER_ID="$2"; shift 2 ;;
     --remove) REMOVE_MODE="true"; shift ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
 if [[ -z "${PRODUCT_ROOT}" ]]; then
-  echo "Usage: install_symlinks.sh --product-root DIR [--harness-rel 90_common/devenv-ai-harness] [--remove]" >&2
+  echo "Usage: install_symlinks.sh --product-root DIR [--adapter ID] [--harness-rel REL] [--remove]" >&2
   exit 2
+fi
+
+if [[ "${HARNESS_REL_SET}" == "false" && -n "${ADAPTER_ID}" ]]; then
+  HARNESS_REL="$(python3 -c '
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import adapter_loader as al
+cfg = al.load_adapter(pathlib.Path(sys.argv[2]), adapter_id=sys.argv[3])
+print(cfg.get("harness_rel") or ".")
+' "${SCRIPT_DIR}" "${REPO_ROOT}" "${ADAPTER_ID}")"
+fi
+
+if [[ "${HARNESS_REL}" == "." ]]; then
+  echo "Standalone layout (harness_rel='.'): skipping product-repo symlinks unless --harness-rel is specified"
+  exit 0
 fi
 
 PROD_ABS="$(cd "${PRODUCT_ROOT}" && pwd)"

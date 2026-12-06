@@ -1,8 +1,8 @@
-# 10.2 GCU3 AI Harness 運用手順書（`operation.md`）
+# 10.2 AI Harness Loop 運用手順書（`operation.md`）
 
 ## 1. 日常フロー（3層 Loop）
 1. **PM（L2）**：`task-request.yml`（目的・受入条件・割当・依存・予算）を提出し、`pmo.sh submit` で開始する（専門 `task-plan.yml` は作成しない）。
-2. **Skill Leader（L1）**：`plan_template.py` で骨格を作成し、Step・Member・固定版 Tool（`gcu3 tool list/describe`）・Model・検証方法を記入して `submit_plan` / `run_step` を送る。`board.yml` 申告部のみを更新する。
+2. **Skill Leader（L1）**：`plan_template.py` で骨格を作成し、Step・Member・固定版 Tool（`harness tool list/describe`）・Model・検証方法を記入して `submit_plan` / `run_step` を送る。`board.yml` 申告部のみを更新する。
 3. **PMO・実行器**：`.pmo.lock` 単一原子コミットで状態遷移し、`delegate-copilot.sh`（関門1・2：`bwrap` 隔離 + `run-context.json` + `scope_and_lint` + `result.yml`）を実行する。
 4. **監視と報告回復**：`board_watch.py`（5分類：`plan_delayed`, `report_missing`, `process_exited`, `no_progress`, `unobservable`）が `events.jsonl` へ追記。PM 再接続時は `scripts/pmo.sh wait --task-id <id> --session-id <sid>` で未確認イベントを全件取得する。
 5. **関門3（`stop_gate.py`）と完了遷移**：PMO が `execute_gate3` で `evidence/gate3-<id>.json` を確定し、有効 lease PM が `judgment.yml`（`decision: complete`）と `task-report.yml` を揃えた上で `request_complete` を送る。`approve_rerun` 発生時は即座に `pending_rerun` / `result_set_hash: null` となるため、新 `run_id` と再関門3 PASS を再取得する。

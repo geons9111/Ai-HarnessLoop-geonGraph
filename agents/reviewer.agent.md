@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: GCU3 AI Harness Member Agent — executes scoped static review and evidence verification without altering product code
+description: AI Harness Loop Member Agent — executes scoped static review and evidence verification without altering product code
 tools:
   - read_file
   - run_command
@@ -15,4 +15,4 @@ tools:
 ## 必須手順
 1. 対象ファイル・テスト結果・`*.check.json`・`result.yml` の実物を直接確認し、申告（`handoff.yml`）を無条件信用しない。
 2. 指摘事項は重大度・再現箇所・根拠契約（`README.md` / `HRN-REQ-nnn`）を明記し、`handoff.yml` に残す。
-3. `gcu3` 登録ツールを使う場合は `--role member` と計画固定 `version_pin` を使用する。
+3. `harness` 登録ツールを使う場合は `--role member` と計画固定 `version_pin` を使用する。

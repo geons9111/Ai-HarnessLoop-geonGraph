@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Parallel VM Extraction Helper (read-only): extracts function & capability inventory
+# GCU3 Adapter: Parallel VM Extraction Helper (read-only) — extracts function & capability inventory
 # from legacy harness scripts on the Azure VM for reconciliation with 00_作成目録 §10.
 set -euo pipefail
 

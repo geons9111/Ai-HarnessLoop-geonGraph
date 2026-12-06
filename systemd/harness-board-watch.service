@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Harness Loop Board Watch Shot (2.7)
+After=harness-pmo.service
+
+[Service]
+Type=oneshot
+Environment=HARNESS_ROOT=%h/ai-harness-loof
+Environment=HARNESS_ADAPTER=default
+EnvironmentFile=-%h/.config/ai-harness/env
+WorkingDirectory=%h
+ExecStart=/usr/bin/env bash -lc 'exec python3 "${HARNESS_ROOT}/scripts/board_watch.py" scan-all --repo-root "${HARNESS_ROOT}"'
+StandardOutput=journal
+StandardError=journal

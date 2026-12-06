@@ -1,11 +1,11 @@
 [Unit]
-Description=GCU3 AI Harness Board Watch Periodic Timer (2.7)
+Description=AI Harness Loop Board Watch Periodic Timer (2.7)
 
 [Timer]
 OnBootSec=30s
 OnUnitActiveSec=60s
 AccuracySec=5s
-Unit=gcu3-board-watch.service
+Unit=harness-board-watch.service
 
 [Install]
 WantedBy=timers.target

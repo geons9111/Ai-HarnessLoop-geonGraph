@@ -2,7 +2,9 @@
 """5.8 .githooks/pre-commit — Gate 4 Commit & Switchover Verification Hook.
 
 Blocks commits when:
-- Any staged file targets protected product directories without approved exception (C10 / HRN-REQ-002)
+- Any staged file targets protected product directories defined by the active project
+  adapter (`adapters/<id>/adapter.yml: forbidden_product_prefixes`) without approved
+  exception (C10 / HRN-REQ-002)
 - Any tool manifest contains placeholder or mismatched SHA-256 hashes (HRN-REQ-033)
 - check_team_harness.py --selftest fails (HRN-REQ-026)
 - Optional --verify-task-id + --task-root: verifies complete transition against Gate 3 + PM judgment
@@ -22,10 +24,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import adapter_loader as al  # noqa: E402
 import check_team_harness as cth  # noqa: E402
 import contract_validator as cv  # noqa: E402
 
-FORBIDDEN_PRODUCT_PREFIXES = ("00_", "10_", "20_", "30_", "40_", "50_", "60_", "70_", "80_")
 APPROVED_PRODUCT_SYMLINK_ROOTS = (".github/agents", ".github/hooks", ".github/skills", ".agents", "AGENTS.md")
 
 
@@ -36,18 +38,22 @@ def verify_gate4_commit(
     approved_exceptions: Optional[List[str]] = None,
     verify_task_root: Optional[pathlib.Path] = None,
     verify_task_id: Optional[str] = None,
+    adapter_id: Optional[str] = None,
 ) -> Tuple[bool, List[str]]:
-    """Pure Gate 4 validator invoked by .githooks/pre-commit and Step 6/8 regression tests."""
+    """Pure Gate 4 validator invoked by .githooks/pre-commit and Step 6/8/Adapter tests."""
     repo_root = repo_root.resolve()
     reasons: List[str] = []
     exceptions = set(approved_exceptions or [])
 
-    if staged_files:
+    adapter = al.load_adapter(repo_root, adapter_id=adapter_id)
+    forbidden_prefixes = tuple(str(p) for p in (adapter.get("forbidden_product_prefixes") or ()) if p)
+
+    if staged_files and forbidden_prefixes:
         for f in staged_files:
             fnorm = str(f).replace("\\", "/")
             while fnorm.startswith("./"):
                 fnorm = fnorm[2:]
-            if fnorm.startswith(FORBIDDEN_PRODUCT_PREFIXES) and fnorm not in exceptions:
+            if fnorm.startswith(forbidden_prefixes) and fnorm not in exceptions:
                 reasons.append(f"gate4_forbidden_product_path_staged:{fnorm}")
 
     rc, diag = cth.run_diagnostics(repo_root, selftest_mode=True)
@@ -98,6 +104,7 @@ def _get_git_staged_files(repo_root: pathlib.Path) -> List[str]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="5.8 Gate 4 pre-commit hook")
+    parser.add_argument("--adapter", default=None, help="Project adapter ID (overrides HARNESS_ADAPTER / config/adapter.yml)")
     parser.add_argument("--verify-task-root", default=None)
     parser.add_argument("--verify-task-id", default=None)
     args = parser.parse_args(argv)
@@ -108,6 +115,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         staged_files=staged,
         verify_task_root=pathlib.Path(args.verify_task_root) if args.verify_task_root else None,
         verify_task_id=args.verify_task_id,
+        adapter_id=args.adapter,
     )
     if not ok:
         print(json.dumps({"ok": False, "gate": "gate4_pre_commit", "reasons": reasons}, indent=2), file=sys.stderr)

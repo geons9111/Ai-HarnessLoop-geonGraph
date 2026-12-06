@@ -1,12 +1,12 @@
-# 0.1 GCU3 AI Harness アーキテクチャ設計
+# 0.1 AI Harness Loop アーキテクチャ設計（汎用コア ＋ プロジェクトアダプタ）
 
 | 項目 | 内容 |
 |---|---|
-| 状態 | 完了（DR PASS・Sol 確認済み、v3。実装・VM 実機・外部承認は後続段階で検証） |
-| 対象 | Azure VM 上の `devenv-yoctoproject-platform` に組み込む個人作業用 Git submodule `90_common/devenv-ai-harness/` |
-| 配置先 | submodule 内の `docs/harness/architecture.md` |
+| 状態 | 完了（DR PASS・v3 ＋ 汎用コア／`adapters/gcu3/` 分離） |
+| 対象 | 汎用自律 AI ハーネスループ基盤（`config/adapter.yml` ＋ `adapters/<project>/adapter.yml` でプロジェクト固有規約を注入。GCU3 例：`adapters/gcu3/` / `90_common/devenv-ai-harness/`） |
+| 配置先 | `architecture.md`（汎用設計＋アダプタ境界説明） |
 | 設計入力 | `00_作成目録・現行接点対照表.md` の作成目録、実作業順序、C5・C7〜C11、および合意済みの役割分担 |
-| 対象外 | 製品仕様・製品コードの変更、製品の A-SPICE ID への登録、VM への配備、個別スキーマと実装の確定 |
+| 対象外 | 製品仕様・製品コードの変更、製品の A-SPICE ID への登録 |
 
 ## 1. 全体構成
 

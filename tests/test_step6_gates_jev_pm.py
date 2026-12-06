@@ -113,13 +113,17 @@ class TestStep6CheckersGatesJevAndPm(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertEqual(ev_doc["overall_status"], "pass")
 
-        # Gate 4 blocks product files staged without exception & passes clean harness
+        # Gate 4 blocks product files staged under gcu3 adapter & allows them under default generic adapter
         g4 = _load_gate4_module()
-        ok_clean, reasons_clean = g4.verify_gate4_commit(REPO_ROOT, staged_files=["90_common/devenv-ai-harness/docs/tool-index.md"])
+        ok_clean, reasons_clean = g4.verify_gate4_commit(
+            REPO_ROOT, staged_files=["90_common/devenv-ai-harness/docs/tool-index.md"], adapter_id="gcu3"
+        )
         self.assertTrue(ok_clean, reasons_clean)
-        ok_bad, reasons_bad = g4.verify_gate4_commit(REPO_ROOT, staged_files=["80_product/forbidden.c"])
+        ok_bad, reasons_bad = g4.verify_gate4_commit(REPO_ROOT, staged_files=["80_product/forbidden.c"], adapter_id="gcu3")
         self.assertFalse(ok_bad)
         self.assertTrue(any("gate4_forbidden_product_path_staged" in r for r in reasons_bad))
+        ok_def, reasons_def = g4.verify_gate4_commit(REPO_ROOT, staged_files=["80_product/forbidden.c"], adapter_id="default")
+        self.assertTrue(ok_def, reasons_def)
 
     def test_jev_hierarchy_egress_guard_fail_closed_and_below_threshold(self) -> None:
         """TC-HRN-028..032: egress guard blocks secrets/product/PM text (0 calls), MAI 3-vote ensemble, below_threshold -> null."""

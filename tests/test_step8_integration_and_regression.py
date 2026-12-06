@@ -18,7 +18,8 @@ import yaml
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 HOOKS_DIR = REPO_ROOT / "hooks"
-for p in (SCRIPTS_DIR, HOOKS_DIR):
+GCU3_ADAPTER_DIR = REPO_ROOT / "adapters" / "gcu3"
+for p in (SCRIPTS_DIR, HOOKS_DIR, GCU3_ADAPTER_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
