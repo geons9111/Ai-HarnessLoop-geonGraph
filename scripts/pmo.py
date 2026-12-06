@@ -61,6 +61,47 @@ def _resolve_isolation_driver(
     return isolation_driver
 
 
+def _validate_dispatch_policy(
+    repo_root: pathlib.Path,
+    isolation_driver: str,
+    adapter_id: Optional[str] = None,
+) -> str:
+    """Validate adapter confinement policy and OS isolation availability before lock or state mutation."""
+    effective_driver = _resolve_isolation_driver(repo_root, isolation_driver, adapter_id=adapter_id)
+    iso_ok, _, iso_reason = br._establish_isolation_mode(effective_driver)
+    if not iso_ok:
+        raise RuntimeError(f"isolation_policy_rejected:{iso_reason}")
+    return effective_driver
+
+
+def _resolve_worker_cmd(worker_cmd: Optional[str]) -> Optional[str]:
+    """Resolve explicit worker command or HARNESS_WORKER_CMD environment fallback."""
+    if isinstance(worker_cmd, str) and worker_cmd.strip():
+        return worker_cmd.strip()
+    env_cmd = os.environ.get("HARNESS_WORKER_CMD", "").strip()
+    return env_cmd or None
+
+
+def _has_pending_dispatch_work(task_dir: pathlib.Path, *, include_inbox: bool = False) -> bool:
+    """Return True if status.yml or inbox/*.yml contains work requiring worker execution."""
+    st_path = task_dir / "status.yml"
+    if st_path.is_file():
+        st_doc = cv.load_yaml_strict(st_path)
+        if any(resv.get("state") == "reserved" for resv in (st_doc.get("reserved_attempts") or {}).values()):
+            return True
+    if include_inbox:
+        inbox_dir = task_dir / "inbox"
+        if inbox_dir.is_dir():
+            for cpath in sorted(inbox_dir.glob("*.yml")):
+                try:
+                    cmd_doc = cv.load_yaml_strict(cpath)
+                except Exception:
+                    continue
+                if isinstance(cmd_doc, dict) and cmd_doc.get("action") in {"run_step", "submit_step", "approve_rerun"}:
+                    return True
+    return False
+
+
 _WIN_LOCK_OFFSET = 4096
 _INPROC_LOCK_GUARD = threading.Lock()
 _INPROC_LOCKS: Dict[str, threading.Lock] = {}
@@ -955,13 +996,11 @@ def dispatch_reserved(
     worker_cmd: Optional[str] = None,
     simulate_crash_after_dispatch_commit: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Validate adapter/isolation policy BEFORE lock or state mutation, then verify Point (c) inside .pmo.lock."""
+    """Validate adapter/isolation policy & worker_cmd BEFORE lock/mutation, then verify Point (c) inside .pmo.lock."""
     task_root = task_root.resolve()
     repo_root = repo_root.resolve()
-    effective_driver = _resolve_isolation_driver(repo_root, isolation_driver, adapter_id=adapter_id)
-    iso_ok, _, iso_reason = br._establish_isolation_mode(effective_driver)
-    if not iso_ok:
-        raise RuntimeError(f"isolation_policy_rejected:{iso_reason}")
+    effective_driver = _validate_dispatch_policy(repo_root, isolation_driver, adapter_id=adapter_id)
+    eff_worker_cmd = _resolve_worker_cmd(worker_cmd)
 
     task_dir = task_root / ".agents" / ".tasks" / task_id
     results: List[Dict[str, Any]] = []
@@ -970,6 +1009,12 @@ def dispatch_reserved(
     with pmo_lock(task_dir):
         req_doc = cv.load_yaml_strict(task_dir / "task-request.yml")
         st_doc = cv.load_yaml_strict(task_dir / "status.yml")
+        has_reserved = any(
+            resv.get("state") == "reserved"
+            for resv in (st_doc.get("reserved_attempts") or {}).values()
+        )
+        if has_reserved and not simulate_crash_after_dispatch_commit and not eff_worker_cmd:
+            raise ValueError("missing_worker_command_for_dispatch")
         for rkey, resv in sorted((st_doc.get("reserved_attempts") or {}).items()):
             if resv.get("state") != "reserved":
                 continue
@@ -1023,7 +1068,7 @@ def dispatch_reserved(
             run_id=rid,
             attempt_index=attempt_n,
             isolation_driver=effective_driver,
-            worker_cmd=worker_cmd,
+            worker_cmd=eff_worker_cmd,
         )
         res_path = task_dir / "runs" / rid / "result.yml"
         with pmo_lock(task_dir):
@@ -1104,6 +1149,8 @@ def recover_task(
     *,
     observed_procs: Optional[Dict[str, Dict[str, Any]]] = None,
     isolation_driver: str = "auto",
+    adapter_id: Optional[str] = None,
+    worker_cmd: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Recover crashed/restarted task across boundaries A–F (README.md §5.1(5))."""
     task_root = task_root.resolve()
@@ -1209,7 +1256,14 @@ def recover_task(
 
     # Dispatch any B1 valid reserved runs outside lock
     if any(a.get("branch") == "B1_dispatch_once" for a in actions):
-        dispatch_reserved(task_root, repo_root, task_id, isolation_driver=isolation_driver)
+        dispatch_reserved(
+            task_root,
+            repo_root,
+            task_id,
+            isolation_driver=isolation_driver,
+            adapter_id=adapter_id,
+            worker_cmd=worker_cmd,
+        )
     return actions
 
 
@@ -1299,9 +1353,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         sp.add_argument("--task-id", required=True)
         if name == "tick":
             sp.add_argument("--isolation-driver", default="auto")
+            sp.add_argument("--adapter", default=None)
             sp.add_argument("--worker-cmd", default=None)
         elif name == "recover":
             sp.add_argument("--isolation-driver", default="auto")
+            sp.add_argument("--adapter", default=None)
+            sp.add_argument("--worker-cmd", default=None)
         elif name == "wait":
             sp.add_argument("--session-id", required=True)
         elif name == "abort-run":
@@ -1310,6 +1367,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_d = sub.add_parser("daemon")
     p_d.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT))
+    p_d.add_argument("--task-root", default=None)
+    p_d.add_argument("--adapter", default=None)
+    p_d.add_argument("--isolation-driver", default="auto")
+    p_d.add_argument("--worker-cmd", default=None)
+    p_d.add_argument("--once", action="store_true")
     p_d.add_argument("--poll-interval", type=float, default=2.0)
 
     args = parser.parse_args(argv)
@@ -1321,12 +1383,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps({"ok": True, "status_path": str(p)}))
         return 0
     if args.cmd == "tick":
-        inbox_res = process_inbox(pathlib.Path(args.task_root), pathlib.Path(args.repo_root), args.task_id)
-        disp_res = dispatch_reserved(pathlib.Path(args.task_root), pathlib.Path(args.repo_root), args.task_id, isolation_driver=args.isolation_driver, worker_cmd=args.worker_cmd)
+        task_r = pathlib.Path(args.task_root).resolve()
+        repo_r = pathlib.Path(args.repo_root).resolve()
+        eff_iso = _validate_dispatch_policy(repo_r, args.isolation_driver, adapter_id=args.adapter)
+        eff_worker_cmd = _resolve_worker_cmd(args.worker_cmd)
+        if eff_worker_cmd is None and _has_pending_dispatch_work(task_r / ".agents" / ".tasks" / args.task_id, include_inbox=True):
+            raise ValueError("missing_worker_command_for_dispatch")
+        inbox_res = process_inbox(task_r, repo_r, args.task_id)
+        disp_res = dispatch_reserved(
+            task_r, repo_r, args.task_id,
+            isolation_driver=eff_iso, adapter_id=args.adapter, worker_cmd=eff_worker_cmd,
+        )
         print(json.dumps({"ok": True, "inbox": inbox_res, "dispatched": disp_res}, indent=2))
         return 0
     if args.cmd == "recover":
-        act = recover_task(pathlib.Path(args.task_root), pathlib.Path(args.repo_root), args.task_id, isolation_driver=args.isolation_driver)
+        act = recover_task(
+            pathlib.Path(args.task_root), pathlib.Path(args.repo_root), args.task_id,
+            isolation_driver=args.isolation_driver, adapter_id=args.adapter, worker_cmd=args.worker_cmd,
+        )
         print(json.dumps({"ok": True, "actions": act}, indent=2))
         return 0
     if args.cmd == "wait":
@@ -1339,19 +1413,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if args.cmd == "daemon":
         repo_r = pathlib.Path(args.repo_root).resolve()
-        tasks_dir = repo_r / ".agents" / ".tasks"
+        task_r = pathlib.Path(args.task_root).resolve() if args.task_root else repo_r
+        eff_iso = _validate_dispatch_policy(repo_r, args.isolation_driver, adapter_id=args.adapter)
+        eff_worker_cmd = _resolve_worker_cmd(args.worker_cmd)
+        if not eff_worker_cmd:
+            raise ValueError("missing_worker_command_for_daemon")
+        tasks_dir = task_r / ".agents" / ".tasks"
         recovered_on_boot = False
         try:
             while True:
                 if tasks_dir.is_dir():
                     for td in sorted(tasks_dir.iterdir()):
                         if td.is_dir() and (td / "status.yml").is_file():
-                            eff_iso = _resolve_isolation_driver(repo_r, "auto")
+                            eff_iso = _validate_dispatch_policy(repo_r, args.isolation_driver, adapter_id=args.adapter)
                             if not recovered_on_boot:
-                                recover_task(repo_r, repo_r, td.name, isolation_driver=eff_iso)
-                            process_inbox(repo_r, repo_r, td.name)
-                            dispatch_reserved(repo_r, repo_r, td.name, isolation_driver=eff_iso)
+                                recover_task(
+                                    task_r, repo_r, td.name,
+                                    isolation_driver=eff_iso, adapter_id=args.adapter, worker_cmd=eff_worker_cmd,
+                                )
+                            process_inbox(task_r, repo_r, td.name)
+                            dispatch_reserved(
+                                task_r, repo_r, td.name,
+                                isolation_driver=eff_iso, adapter_id=args.adapter, worker_cmd=eff_worker_cmd,
+                            )
                 recovered_on_boot = True
+                if args.once:
+                    return 0
                 time.sleep(args.poll_interval)
         except KeyboardInterrupt:
             return 0

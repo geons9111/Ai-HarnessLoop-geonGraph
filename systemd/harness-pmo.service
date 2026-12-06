@@ -8,7 +8,8 @@ Environment=HARNESS_ROOT=%h/Ai-HarnessLoop-geonGraph
 Environment=HARNESS_ADAPTER=default
 EnvironmentFile=-%h/.config/ai-harness/env
 WorkingDirectory=%h
-ExecStart=/usr/bin/env bash -lc 'exec python3 "${HARNESS_ROOT}/scripts/pmo.py" daemon --repo-root "${HARNESS_ROOT}" --poll-interval 2.0'
+# Configure HARNESS_WORKER_CMD (and optional HARNESS_TASK_ROOT) in %h/.config/ai-harness/env before starting.
+ExecStart=/usr/bin/env bash -lc 'exec python3 "${HARNESS_ROOT}/scripts/pmo.py" daemon --repo-root "${HARNESS_ROOT}" --task-root "${HARNESS_TASK_ROOT:-${HARNESS_ROOT}}" --adapter "${HARNESS_ADAPTER}" --worker-cmd "${HARNESS_WORKER_CMD:-}" --poll-interval 2.0'
 Restart=on-failure
 RestartSec=3
 StandardOutput=journal

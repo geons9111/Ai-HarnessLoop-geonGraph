@@ -1,5 +1,7 @@
 # AI Harness Loop（汎用コア ＋ プロジェクトアダプタ構成）契約・ID 正本 README
 
+> **geonGraph**: AI Harness Loop for evidence-based delegation and handover. Task dependencies use a DAG; LangGraph is not required.
+
 | 項目 | 内容 |
 |---|---|
 | 状態 | 完了（DR PASS・v4.1 + 汎用コア／アダプタ分離完了） |

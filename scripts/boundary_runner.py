@@ -764,6 +764,10 @@ def run_bounded_step(
     if not iso_ok:
         return _reject_pre_launch(iso_reason, iso_mode)
 
+    # 5b. Fail closed BEFORE launch when worker_cmd is empty/whitespace (never fake execution)
+    if not isinstance(worker_cmd, str) or not worker_cmd.strip():
+        return _reject_pre_launch("missing_worker_command", "unisolated_rejected")
+
     # 6. Write runner-pinned read-only run-context.json
     run_dir.mkdir(parents=True, exist_ok=True)
     ctx_path = run_dir / "run-context.json"
@@ -813,55 +817,56 @@ def run_bounded_step(
     env["HARNESS_WRITE_SCOPE"] = os.pathsep.join(step_scopes)
 
     cleanup_errors: List[str] = []
-    if worker_cmd:
-        eff_timeout = timeout_seconds or (int(step.get("timeout_minutes", 20)) * 60)
-        precreated_files: List[pathlib.Path] = []
-        created_dirs: List[pathlib.Path] = []
-        worker_launched = False
-        bind_setup_error: Optional[str] = None
-        try:
-            if iso_mode == "worktree_ro_bind":
-                bwrap_cmd, _, _ = _build_bwrap_bind_args(
-                    task_root,
-                    run_dir,
-                    ctx_path,
-                    step_scopes,
-                    precreated_files=precreated_files,
-                    created_dirs=created_dirs,
-                )
-                bwrap_cmd.extend(["--", "bash", "-lc", worker_cmd])
-                proc_args: Any = bwrap_cmd
-                use_shell = False
-            else:
-                proc_args = worker_cmd
-                use_shell = True
+    eff_timeout = timeout_seconds or (int(step.get("timeout_minutes", 20)) * 60)
+    precreated_files: List[pathlib.Path] = []
+    created_dirs: List[pathlib.Path] = []
+    worker_launched = False
+    bind_setup_error: Optional[str] = None
+    try:
+        if iso_mode == "worktree_ro_bind":
+            bwrap_cmd, _, _ = _build_bwrap_bind_args(
+                task_root,
+                run_dir,
+                ctx_path,
+                step_scopes,
+                precreated_files=precreated_files,
+                created_dirs=created_dirs,
+            )
+            bwrap_cmd.extend(["--", "bash", "-lc", worker_cmd])
+            proc_args: Any = bwrap_cmd
+            use_shell = False
+        else:
+            proc_args = worker_cmd
+            use_shell = True
 
-            worker_launched = True
-            proc = subprocess.run(
-                proc_args,
-                cwd=str(task_root),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=eff_timeout,
-                shell=use_shell,
-            )
-            exit_code = proc.returncode
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            exit_code = None
-        except Exception as exc:
-            if not worker_launched:
-                bind_setup_error = f"bwrap_bind_setup_failed:{exc}"
-            else:
-                raise
-        finally:
-            cleanup_errors.extend(
-                _cleanup_precreated_paths(precreated_files, created_dirs, worker_launched=worker_launched)
-            )
-        if bind_setup_error is not None:
-            detail = bind_setup_error if not cleanup_errors else f"{bind_setup_error}; {'; '.join(cleanup_errors)}"
-            return _reject_pre_launch(detail, "unisolated_rejected")
+        worker_launched = True
+        proc = subprocess.run(
+            proc_args,
+            cwd=str(task_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=eff_timeout,
+            shell=use_shell,
+        )
+        exit_code = proc.returncode
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        exit_code = None
+    except Exception as exc:
+        if not worker_launched:
+            bind_setup_error = f"bwrap_bind_setup_failed:{exc}"
+        else:
+            raise
+    finally:
+        cleanup_errors.extend(
+            _cleanup_precreated_paths(precreated_files, created_dirs, worker_launched=worker_launched)
+        )
+    if bind_setup_error is not None:
+        detail = bind_setup_error if not cleanup_errors else f"{bind_setup_error}; {'; '.join(cleanup_errors)}"
+        return _reject_pre_launch(detail, "unisolated_rejected")
+    if not worker_launched:
+        return _reject_pre_launch("worker_not_launched", "unisolated_rejected")
 
     after_snap = _snapshot_tree(task_root)
     raw_changed = _diff_snapshots(before_snap, after_snap)

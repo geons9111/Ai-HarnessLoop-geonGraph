@@ -153,6 +153,16 @@ def execute_gate3(
                     "check_name": cname, "assignment_id": aid, "step_id": sid, "run_id": rid, "status": "pass", "path": ref["path"]
                 })
 
+    def _has_symlink_in_chain(path: pathlib.Path, stop_at: pathlib.Path) -> bool:
+        cur = path
+        while True:
+            if cur.is_symlink():
+                return True
+            if cur == stop_at or cur.parent == cur:
+                break
+            cur = cur.parent
+        return False
+
     # Unified canonical path & attribution verification for BOTH auto-discovered and explicitly referenced JEV files
     def _verify_jev_record(
         raw_path: pathlib.Path,
@@ -163,7 +173,7 @@ def execute_gate3(
         expected_pair: Optional[Tuple[str, str]] = None,
     ) -> Optional[pathlib.Path]:
         nonlocal jev_ok
-        if raw_path.is_symlink() or raw_path.parent.is_symlink():
+        if _has_symlink_in_chain(raw_path, task_dir):
             jev_ok = False
             findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Symlinked JEV path forbidden: {label}"})
             return None
@@ -208,47 +218,67 @@ def execute_gate3(
             return None
         return jp_res
 
-    runs_root_res = (task_dir / "runs").resolve()
+    task_root_res = task_root.resolve()
+    task_dir_res = task_dir.resolve()
+    runs_dir = task_dir / "runs"
+    runs_root_res = runs_dir.resolve()
+    runs_root_trusted = True
+    try:
+        task_dir_res.relative_to(task_root_res)
+        runs_root_res.relative_to(task_dir_res)
+    except ValueError:
+        runs_root_trusted = False
+    if _has_symlink_in_chain(task_dir, task_root) or runs_dir.is_symlink() or runs_root_res != (task_dir_res / "runs"):
+        runs_root_trusted = False
+
     evaluated_pairs: Set[Tuple[str, str]] = {(er["assignment_id"], er["run_id"]) for er in evaluated_runs}
     verified_jev_paths: Set[pathlib.Path] = set()
 
-    for er in evaluated_runs:
-        aid_r, rid_r = er["assignment_id"], er["run_id"]
-        jev_dir = task_dir / "runs" / rid_r / "jev"
-        if jev_dir.is_symlink():
-            jev_ok = False
-            findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Symlinked JEV dir forbidden: {jev_dir}"})
-            continue
-        if jev_dir.is_dir():
-            for jp in sorted(jev_dir.glob("*.jev.yml")):
-                verified = _verify_jev_record(
-                    jp,
-                    label=jp.name,
+    if not runs_root_trusted:
+        jev_ok = False
+        findings.append({
+            "severity": "error",
+            "code": "JEV_PATH_OUTSIDE_TASK_RUNS",
+            "message": f"Task runs root is symlinked or escapes task_dir: {runs_dir}",
+        })
+    else:
+        for er in evaluated_runs:
+            aid_r, rid_r = er["assignment_id"], er["run_id"]
+            jev_dir = runs_dir / rid_r / "jev"
+            if _has_symlink_in_chain(jev_dir, runs_dir):
+                jev_ok = False
+                findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Symlinked JEV dir forbidden: {jev_dir}"})
+                continue
+            if jev_dir.is_dir():
+                for jp in sorted(jev_dir.glob("*.jev.yml")):
+                    verified = _verify_jev_record(
+                        jp,
+                        label=jp.name,
+                        runs_root_res=runs_root_res,
+                        evaluated_pairs=evaluated_pairs,
+                        expected_pair=(aid_r, rid_r),
+                    )
+                    if verified is not None:
+                        verified_jev_paths.add(verified)
+
+        if jev_required:
+            for ref_p in referenced_jev_paths:
+                ref_norm = ref_p.replace("\\", "/")
+                if pathlib.PurePosixPath(ref_norm).is_absolute() or ".." in pathlib.PurePosixPath(ref_norm).parts:
+                    jev_ok = False
+                    findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Invalid JEV path syntax: {ref_p}"})
+                    continue
+                verified_ref = _verify_jev_record(
+                    task_root / ref_norm,
+                    label=ref_p,
                     runs_root_res=runs_root_res,
                     evaluated_pairs=evaluated_pairs,
-                    expected_pair=(aid_r, rid_r),
                 )
-                if verified is not None:
-                    verified_jev_paths.add(verified)
-
-    if jev_required:
-        for ref_p in referenced_jev_paths:
-            ref_norm = ref_p.replace("\\", "/")
-            if pathlib.PurePosixPath(ref_norm).is_absolute() or ".." in pathlib.PurePosixPath(ref_norm).parts:
+                if verified_ref is not None:
+                    verified_jev_paths.add(verified_ref)
+            if not verified_jev_paths:
                 jev_ok = False
-                findings.append({"severity": "error", "code": "JEV_PATH_OUTSIDE_TASK_RUNS", "message": f"Invalid JEV path syntax: {ref_p}"})
-                continue
-            verified_ref = _verify_jev_record(
-                task_root / ref_norm,
-                label=ref_p,
-                runs_root_res=runs_root_res,
-                evaluated_pairs=evaluated_pairs,
-            )
-            if verified_ref is not None:
-                verified_jev_paths.add(verified_ref)
-        if not verified_jev_paths:
-            jev_ok = False
-            findings.append({"severity": "error", "code": "MISSING_REQUIRED_JEV_RECORD", "message": "Task requires JEV evidence (jev_required=true) but no valid attributed *.jev.yml records exist"})
+                findings.append({"severity": "error", "code": "MISSING_REQUIRED_JEV_RECORD", "message": "Task requires JEV evidence (jev_required=true) but no valid attributed *.jev.yml records exist"})
 
     overall = "pass" if (not findings and scope_ok and lint_ok and review_ok and jev_ok) else "fail"
     ev_id = f"GATE3-{int(time.time())}-{uuid.uuid4().hex[:4]}"

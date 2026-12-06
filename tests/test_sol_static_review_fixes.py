@@ -31,6 +31,7 @@ import harness  # noqa: E402
 import jev_eval as jev  # noqa: E402
 import l3_improve as l3  # noqa: E402
 import pmo  # noqa: E402
+import render_board_dashboard as rbd  # noqa: E402
 import stop_gate as sg  # noqa: E402
 import tool_acquire as ta  # noqa: E402
 
@@ -589,6 +590,189 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         self.assertAlmostEqual(jdoc["probability"]["margin_top2"], 0.85, places=5)
         self.assertTrue(out_p.is_file())
         self.assertNotIn("dummy-key-never-logged", out_p.read_text(encoding="utf-8"))
+
+
+
+    def test_boundary_runner_rejects_empty_worker_cmd_pre_launch(self) -> None:
+        root = self._tmp_dir()
+        shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "pos_01_complete", root / "t")
+        task_root = root / "t"
+        tid = "HRN-20261206-001"
+        for idx, bad_cmd in enumerate((None, "   "), start=1):
+            rid = f"RUN-91{idx}"
+            rc, info = br.run_bounded_step(
+                repo_root=REPO_ROOT,
+                task_root=task_root,
+                task_id=tid,
+                assignment_id="ASG-01",
+                step_id="STEP-01",
+                run_id=rid,
+                isolation_driver="mock-strict",
+                worker_cmd=bad_cmd,
+            )
+            self.assertEqual(rc, 3)
+            self.assertEqual(info["worker_invocations"], 0)
+            self.assertEqual(info["run_status"], "boundary_rejected")
+            self.assertEqual(info["rejection_reason"], "missing_worker_command")
+            res_doc = cv.load_yaml_strict(task_root / ".agents" / ".tasks" / tid / "runs" / rid / "result.yml")
+            self.assertFalse(res_doc["pre_execution_boundary"]["boundary_established"])
+            self.assertFalse(res_doc["facts"]["facts_verified"])
+
+    def test_pmo_dispatch_and_daemon_require_worker_cmd_without_mutating_state(self) -> None:
+        root = self._tmp_dir()
+        shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "pos_01_complete", root / "t")
+        task_root = root / "t"
+        tid = "HRN-20261206-001"
+        task_dir = task_root / ".agents" / ".tasks" / tid
+        st_p = task_dir / "status.yml"
+        st_doc = cv.load_yaml_strict(st_p)
+        st_doc["reserved_attempts"]["ASG-01:STEP-01:1:2"] = {
+            "run_id": "RUN-002",
+            "state": "reserved",
+            "command_id": "CMD-20261206T000955Z-ldr01-002",
+            "request_version": 1,
+            "authorized_by_role": "skill_leader",
+            "lease_id": None,
+            "lease_epoch": None,
+            "sender_id": None,
+            "sender_client": None,
+            "leader_skill": "design-leader",
+            "assignment_id": "ASG-01",
+            "plan_version": 1,
+            "run_token": f"{tid}:RUN-002",
+            "reserved_at": "2026-12-06T00:09:56Z",
+            "dispatched_at": None,
+            "worker_ref": None,
+        }
+        st_p.write_text(yaml.safe_dump(st_doc, sort_keys=False), encoding="utf-8")
+        raw_before = st_p.read_bytes()
+
+        env_clean = {k: v for k, v in os.environ.items() if k != "HARNESS_WORKER_CMD"}
+        with mock.patch.dict(os.environ, env_clean, clear=True):
+            with self.assertRaisesRegex(ValueError, "missing_worker_command_for_dispatch"):
+                pmo.dispatch_reserved(task_root, REPO_ROOT, tid, isolation_driver="mock-strict", worker_cmd=None)
+            self.assertEqual(st_p.read_bytes(), raw_before)
+
+            with self.assertRaisesRegex(ValueError, "missing_worker_command_for_daemon"):
+                pmo.main([
+                    "daemon", "--repo-root", str(REPO_ROOT), "--task-root", str(task_root),
+                    "--isolation-driver", "mock-strict", "--once",
+                ])
+            self.assertEqual(st_p.read_bytes(), raw_before)
+
+        # Clear fixture's pending complete_task inbox command so RUN-002 isn't cancelled on recovery
+        for f in (task_dir / "inbox").glob("*.yml"):
+            f.unlink()
+
+        worker_py = root / "ok_worker.py"
+        worker_py.write_text(
+            "import os, pathlib, yaml\n"
+            "tr = pathlib.Path(os.environ['HARNESS_TASK_ROOT'])\n"
+            "(tr / 'docs').mkdir(parents=True, exist_ok=True)\n"
+            "(tr / 'docs' / 'pmo_out.md').write_text('done\\n', encoding='utf-8')\n"
+            "rd = pathlib.Path(os.environ['HARNESS_RUN_CONTEXT_FILE']).parent\n"
+            "(rd / 'handoff.yml').write_text(yaml.safe_dump({"
+            "'schema_version': '1.0', 'task_id': os.environ['HARNESS_TASK_ID'], "
+            "'request_version': 1, 'assignment_id': os.environ['HARNESS_ASSIGNMENT_ID'], "
+            "'plan_version': 1, 'step_id': os.environ['HARNESS_STEP_ID'], "
+            "'run_id': os.environ['HARNESS_RUN_ID'], 'member_agent': 'implementer', "
+            "'submitted_at': '2026-12-06T02:02:00Z', 'claimed_status': 'completed', "
+            "'summary': 'ok', 'claimed_outputs': [{'path': '90_common/devenv-ai-harness/docs/pmo_out.md', 'purpose': 'out'}], "
+            "'commands_run_by_member': [], 'unresolved_issues': [], 'notes_for_leader': 'ok'"
+            "}, sort_keys=False), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        rc_daemon = pmo.main([
+            "daemon", "--repo-root", str(REPO_ROOT), "--task-root", str(task_root),
+            "--isolation-driver", "mock-strict",
+            "--worker-cmd", f'"{sys.executable}" "{worker_py}"',
+            "--once",
+        ])
+        self.assertEqual(rc_daemon, 0)
+        res_doc = cv.load_yaml_strict(task_dir / "runs" / "RUN-002" / "result.yml")
+        self.assertEqual(res_doc["facts"]["run_status"], "passed", res_doc)
+        self.assertTrue(res_doc["pre_execution_boundary"]["boundary_established"])
+
+    def test_pmo_tick_rejects_policy_before_process_inbox(self) -> None:
+        root = self._tmp_dir()
+        shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "pos_01_complete", root / "t")
+        task_root = root / "t"
+        tid = "HRN-20261206-001"
+        task_dir = task_root / ".agents" / ".tasks" / tid
+        inbox_dir = task_dir / "inbox"
+        inbox_dir.mkdir(exist_ok=True)
+        cmd_path = inbox_dir / "CMD-20261206T010000Z-pm01-999.yml"
+        cmd_path.write_text(
+            yaml.safe_dump({
+                "schema_version": "1.0",
+                "command_id": "CMD-20261206T010000Z-pm01-999",
+                "task_id": tid,
+                "created_at": "2026-12-06T01:00:00Z",
+                "sender_role": "pm",
+                "sender_id": "session-001",
+                "sender_client": "antigravity",
+                "lease_id": "LEASE-20261206T000000Z-pm01",
+                "lease_epoch": 1,
+                "action": "handover",
+                "request_version": 1,
+                "target_assignment_id": None,
+                "target_step_id": None,
+                "expected_result_set_hash": None,
+                "payload_ref": None,
+            }, sort_keys=False),
+            encoding="utf-8",
+        )
+        st_bytes_before = (task_dir / "status.yml").read_bytes()
+        with self.assertRaisesRegex(ValueError, "bwrap_required"):
+            pmo.main([
+                "tick", "--repo-root", str(REPO_ROOT), "--task-root", str(task_root),
+                "--task-id", tid, "--adapter", "gcu3", "--isolation-driver", "mock-strict",
+            ])
+        self.assertEqual((task_dir / "status.yml").read_bytes(), st_bytes_before)
+        self.assertTrue(cmd_path.is_file())
+
+    def test_stop_gate_rejects_symlinked_runs_root(self) -> None:
+        root = self._tmp_dir()
+        shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "pos_01_complete", root / "t")
+        task_root = root / "t"
+        tid = "HRN-20261206-001"
+        task_dir = task_root / ".agents" / ".tasks" / tid
+        outside_runs = root / "outside_runs"
+        shutil.move(str(task_dir / "runs"), str(outside_runs))
+        try:
+            os.symlink(str(outside_runs), str(task_dir / "runs"), target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlink creation unavailable on this OS/privilege level: {exc}")
+
+        ok_g, _, ev = sg.execute_gate3(repo_root=REPO_ROOT, task_root=task_root, task_id=tid)
+        self.assertFalse(ok_g)
+        self.assertEqual(ev["overall_status"], "fail")
+        self.assertEqual(ev["checks"]["jev_gate"], "fail")
+        codes = {f.get("code") for f in ev.get("findings", [])}
+        self.assertIn("JEV_PATH_OUTSIDE_TASK_RUNS", codes)
+
+    def test_render_board_dashboard_generates_valid_html(self) -> None:
+        root = self._tmp_dir()
+        out_html = root / "board.html"
+        rc = rbd.main([
+            "--task-root", str(REPO_ROOT / "tests" / "fixtures" / "pos_01_complete"),
+            "--task-id", "HRN-20261206-001",
+            "--output", str(out_html),
+        ])
+        self.assertEqual(rc, 0)
+        txt = out_html.read_text(encoding="utf-8")
+        for needle in (
+            "HRN-20261206-001",
+            "ASG-01",
+            "absolute_rules_ref",
+            "declared_plan",
+            "observed_actuals",
+            "plan_delayed",
+            "var(--background)",
+            "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js",
+        ):
+            self.assertIn(needle, txt)
+        self.assertNotIn(":root {", txt)
 
 
 if __name__ == "__main__":
