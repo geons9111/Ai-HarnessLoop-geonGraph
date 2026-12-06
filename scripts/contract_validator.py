@@ -21,6 +21,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import yaml
 
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import adapter_loader as al  # noqa: E402
+
 try:
     import jsonschema as _jsonschema
 except ImportError:
@@ -735,6 +741,7 @@ def verify_complete_transition(
         return False, f"invalid_task_status_for_complete:{st.get('task_status')}"
 
     # Discover all required (assignment_id, step_id), plan_versions, and required check names from ALL required assignment plans
+    expected_tgr = req.get("target_git_root")
     status_asg_by_id = {
         a["assignment_id"]: a
         for a in st.get("assignments", [])
@@ -800,6 +807,8 @@ def verify_complete_transition(
             task_id, req_ver, key[0], key[1], rid
         ):
             return False, f"result_attribution_mismatch:{rid}"
+        if expected_tgr and res_doc.get("target_git_root") != expected_tgr:
+            return False, f"result_target_git_root_mismatch:{rid}"
         if res_doc.get("plan_version") != expected_plan_ver_by_asg.get(key[0]):
             return False, f"plan_version_mismatch_result_vs_plan:{key[0]}:{rid}"
         if res_doc["facts"]["run_status"] != "passed" or res_doc["facts"]["facts_verified"] is not True:
@@ -892,6 +901,8 @@ def verify_complete_transition(
                 cobj["step_id"], cobj["run_id"], cobj["check_name"], cobj["status"]
             ) != (task_id, req_ver, aid, sid, rid, chk_name, "pass"):
                 return False, f"check_attribution_or_status_mismatch:{aid}:{sid}:{chk_name}"
+            if expected_tgr and cobj.get("target_git_root") != expected_tgr:
+                return False, f"check_target_git_root_mismatch:{aid}:{sid}:{chk_name}"
 
     for ap in req["required_approvals"]:
         if ap.get("status") != "approved":
@@ -951,6 +962,7 @@ def _emit_check_json(
     assignment_id: str,
     step_id: str,
     run_id: str,
+    target_git_root: str,
 ) -> Dict[str, Any]:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     prefix = "SELFTEST-CONTRACT" if selftest_mode else "CHK-CONTRACT"
@@ -965,7 +977,7 @@ def _emit_check_json(
         "assignment_id": "ASG-00" if selftest_mode else assignment_id,
         "step_id": "STEP-00" if selftest_mode else step_id,
         "run_id": "RUN-000" if selftest_mode else run_id,
-        "target_git_root": "90_common/devenv-ai-harness",
+        "target_git_root": target_git_root or ".",
         "executed_at": now,
         "status": status,
         "required": False if selftest_mode else True,
@@ -980,8 +992,9 @@ def _emit_check_json(
     }
 
 
-def run_selftest(repo_root: pathlib.Path) -> Tuple[int, Dict[str, Any]]:
+def run_selftest(repo_root: pathlib.Path, *, target_git_root: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
     t0 = time.monotonic()
+    effective_tgr = target_git_root or str(al.load_adapter(repo_root).get("harness_rel") or ".")
     findings: List[Dict[str, Any]] = []
     checked = 0
     tdir = repo_root / "templates"
@@ -1026,6 +1039,7 @@ def run_selftest(repo_root: pathlib.Path) -> Tuple[int, Dict[str, Any]]:
         status=status, summary=summary, checked_files=checked, findings=findings, duration_ms=dur,
         selftest_mode=True, task_id=SELFTEST_SENTINEL_TASK_ID, request_version=1,
         assignment_id="ASG-00", step_id="STEP-00", run_id="RUN-000",
+        target_git_root=effective_tgr,
     )
     return (0 if status == "pass" else 1), out
 
@@ -1041,6 +1055,7 @@ def run_operational_task_check(
     check_schema: Dict[str, Any],
     complete_command: Optional[str] = None,
     evaluation_time: Optional[str] = None,
+    target_git_root: Optional[str] = None,
 ) -> Tuple[int, int, List[Dict[str, Any]]]:
     """Validate actual operational task files under <task_root>/.agents/.tasks/<task_id>/ (SOL-S3-03).
 
@@ -1084,6 +1099,8 @@ def run_operational_task_check(
                 findings.append({"severity": "error", "code": "TASK_REQUEST_INVALID", "message": msg, "path": req_rel, "line": None})
             if req_doc.get("task_id") != task_id or req_doc.get("request_version") != request_version:
                 findings.append({"severity": "error", "code": "TASK_REQUEST_CONTEXT_MISMATCH", "message": "task_id or request_version mismatch", "path": req_rel, "line": None})
+            if target_git_root and req_doc.get("target_git_root") != target_git_root:
+                findings.append({"severity": "error", "code": "TASK_REQUEST_TARGET_GIT_ROOT_MISMATCH", "message": f"task-request target_git_root '{req_doc.get('target_git_root')}' != '{target_git_root}'", "path": req_rel, "line": None})
         except Exception as exc:
             findings.append({"severity": "error", "code": "TASK_REQUEST_PARSE_ERROR", "message": str(exc), "path": req_rel, "line": None})
 
@@ -1125,6 +1142,8 @@ def run_operational_task_check(
                 findings.append({"severity": "error", "code": "RUN_RESULT_INVALID_PLAN_VERSION", "message": "result.yml plan_version must be integer >= 1", "path": res_rel, "line": None})
             if plan_doc is not None and res_doc.get("plan_version") != plan_doc.get("plan_version"):
                 findings.append({"severity": "error", "code": "RUN_RESULT_PLAN_VERSION_MISMATCH", "message": "result.yml plan_version != task-plan.yml plan_version", "path": res_rel, "line": None})
+            if target_git_root and res_doc.get("target_git_root") != target_git_root:
+                findings.append({"severity": "error", "code": "RUN_RESULT_TARGET_GIT_ROOT_MISMATCH", "message": f"result.yml target_git_root '{res_doc.get('target_git_root')}' != '{target_git_root}'", "path": res_rel, "line": None})
         except Exception as exc:
             findings.append({"severity": "error", "code": "RUN_RESULT_PARSE_ERROR", "message": str(exc), "path": res_rel, "line": None})
 
@@ -1169,17 +1188,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--complete-command", default=None)
     parser.add_argument("--evaluation-time", default=None)
+    parser.add_argument("--target-git-root", default=None)
     args = parser.parse_args(argv)
 
     repo_root = pathlib.Path(args.repo_root).resolve()
     if args.selftest:
-        code, out = run_selftest(repo_root)
+        code, out = run_selftest(repo_root, target_git_root=args.target_git_root)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return code
 
     if args.operational:
-        if not all([args.task_root, args.task_id, args.assignment_id, args.step_id, args.run_id]):
-            parser.error("--operational requires --task-root, --task-id, --assignment-id, --step-id, and --run-id")
+        if not all([args.task_root, args.task_id, args.assignment_id, args.step_id, args.run_id, args.target_git_root]):
+            parser.error("--operational requires --task-root, --task-id, --assignment-id, --step-id, --run-id, and --target-git-root")
         t0 = time.monotonic()
         check_schema = json.loads((repo_root / "templates" / "check.schema.json").read_text(encoding="utf-8"))
         code, checked, findings = run_operational_task_check(
@@ -1192,6 +1212,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             check_schema=check_schema,
             complete_command=args.complete_command,
             evaluation_time=args.evaluation_time,
+            target_git_root=args.target_git_root,
         )
         dur = max(0, int((time.monotonic() - t0) * 1000))
         ok_all = code == 0
@@ -1207,6 +1228,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             assignment_id=args.assignment_id,
             step_id=args.step_id,
             run_id=args.run_id,
+            target_git_root=args.target_git_root,
         )
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return code
@@ -1224,6 +1246,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         check_schema,
         evaluation_time=args.evaluation_time,
     )
+    vc_tgr = args.target_git_root
+    if not vc_tgr:
+        req_cand = pathlib.Path(effective_root).resolve() / ".agents" / ".tasks" / args.task_id / "task-request.yml"
+        if req_cand.is_file():
+            try:
+                vc_tgr = str(load_yaml_strict(req_cand).get("target_git_root") or "")
+            except Exception:
+                vc_tgr = ""
+        if not vc_tgr:
+            vc_tgr = str(al.load_adapter(repo_root).get("harness_rel") or ".")
     dur = max(0, int((time.monotonic() - t0) * 1000))
     findings = [] if ok else [{"severity": "error", "code": "COMPLETE_VERIFICATION_FAILED", "message": reason, "path": args.complete_command, "line": None}]
     out = _emit_check_json(
@@ -1238,6 +1270,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         assignment_id=args.assignment_id,
         step_id=args.step_id,
         run_id=args.run_id,
+        target_git_root=vc_tgr,
     )
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0 if ok else 1

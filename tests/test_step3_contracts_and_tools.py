@@ -280,6 +280,7 @@ class TestStep3ContractsAndToolsV2(unittest.TestCase):
                 "assignment_id": "ASG-01",
                 "step_id": "STEP-01",
                 "run_id": "RUN-001",
+                "target_git_root": "90_common/devenv-ai-harness",
                 "caller_role": "skill_leader",
                 "plan_sha256": plan_sha,
             }
@@ -426,6 +427,149 @@ class TestStep3ContractsAndToolsV2(unittest.TestCase):
             self.assertEqual(dcode, 1)
             self.assertTrue(any(f["code"] == "SKILL_TOOL_VERSION_MISMATCH" for f in dout["findings"]))
 
+            # 7. SOL-S3-03 target_git_root propagation & mismatch rejection under default adapter (no GCU3 adapter)
+            custom_tgr = "apps/custom-service"
+            custom_root = td_path / "custom_task_root"
+            shutil.copytree(work_root, custom_root)
+            tdir = custom_root / ".agents" / ".tasks" / "HRN-20261206-001"
+
+            # Rewrite target_git_root across task-request, task-plan, result, check outputs to separate custom repo
+            tr_p = tdir / "task-request.yml"
+            tr_d = cv.load_yaml_strict(tr_p)
+            tr_d["target_git_root"] = custom_tgr
+            tr_d["target_repo_kind"] = "product_root"
+            tr_d["read_scope"] = [f"{custom_tgr}/**"]
+            tr_d["write_scope"] = [f"{custom_tgr}/**"]
+            tr_d["assignments"][0]["write_scope"] = [f"{custom_tgr}/**"]
+            tr_p.write_text(yaml.safe_dump(tr_d, sort_keys=False), encoding="utf-8")
+
+            tp_p = tdir / "assignments" / "ASG-01" / "task-plan.yml"
+            tp_d = cv.load_yaml_strict(tp_p)
+            tp_d["steps"][0]["write_scope"] = [f"{custom_tgr}/README.md"]
+            tp_p.write_text(yaml.safe_dump(tp_d, sort_keys=False), encoding="utf-8")
+            custom_plan_sha = cv.file_raw_sha256(tp_p)
+
+            res_p = tdir / "runs" / "RUN-001" / "result.yml"
+            res_d = cv.load_yaml_strict(res_p)
+            res_d["target_git_root"] = custom_tgr
+            res_d["target_repo_kind"] = "product_root"
+            res_d["facts"]["target_git_root"] = custom_tgr
+            res_p.write_text(yaml.safe_dump(res_d, sort_keys=False), encoding="utf-8")
+
+            ctx_custom = td_path / "ctx-custom-tgr.json"
+            ctx_custom.write_text(
+                json.dumps({
+                    "task_root": str(custom_root),
+                    "task_id": "HRN-20261206-001",
+                    "request_version": 1,
+                    "assignment_id": "ASG-01",
+                    "step_id": "STEP-01",
+                    "run_id": "RUN-001",
+                    "target_git_root": custom_tgr,
+                    "caller_role": "skill_leader",
+                    "plan_sha256": custom_plan_sha,
+                }),
+                encoding="utf-8",
+            )
+
+            # 7a. Both tools under generic scripts/harness.py --adapter default record custom target_git_root accurately
+            for tid in ("check_team_harness", "contract_validator"):
+                p_custom = subprocess.run(
+                    [
+                        sys.executable, str(REPO_ROOT / "scripts" / "harness.py"), "--adapter", "default",
+                        "tool", "run", tid, "--role", "skill_leader", "--version-pin", "1.0.0",
+                        "--run-context", str(ctx_custom), "--input-json", '{"selftest": false}',
+                    ],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(p_custom.returncode, 0, f"{tid}: {p_custom.stdout} {p_custom.stderr}")
+                out_c = json.loads(p_custom.stdout)
+                self.assertEqual(out_c["output"]["status"], "pass")
+                self.assertEqual(out_c["output"]["target_git_root"], custom_tgr)
+
+            # 7b. Mismatch between run-context.json target_git_root and task-request.yml -> pre-launch reject
+            ctx_tgr_mismatch = td_path / "ctx-tgr-mismatch.json"
+            ctx_tgr_mismatch.write_text(
+                json.dumps({
+                    "task_root": str(custom_root),
+                    "task_id": "HRN-20261206-001",
+                    "request_version": 1,
+                    "assignment_id": "ASG-01",
+                    "step_id": "STEP-01",
+                    "run_id": "RUN-001",
+                    "target_git_root": "apps/wrong-repo",
+                    "caller_role": "skill_leader",
+                    "plan_sha256": custom_plan_sha,
+                }),
+                encoding="utf-8",
+            )
+            code_mm, res_mm = gcu3.run_tool(
+                REPO_ROOT, "contract_validator", role="skill_leader", version_pin="1.0.0",
+                raw_input={"selftest": False}, run_context_path=ctx_tgr_mismatch,
+                spawner=counting_spawner,
+            )
+            self.assertEqual(code_mm, 2)
+            self.assertIn("pre_launch_target_git_root_mismatch", res_mm["error"])
+
+            # 7c. Mismatch between runner-pinned target_git_root and result.yml -> BOTH tools FAIL
+            res_tamper = cv.load_yaml_strict(res_p)
+            res_tamper["target_git_root"] = "90_common/devenv-ai-harness"
+            res_p.write_text(yaml.safe_dump(res_tamper, sort_keys=False), encoding="utf-8")
+            for tid in ("check_team_harness", "contract_validator"):
+                p_bad_res = subprocess.run(
+                    [
+                        sys.executable, str(REPO_ROOT / "scripts" / "harness.py"), "--adapter", "default",
+                        "tool", "run", tid, "--role", "skill_leader", "--version-pin", "1.0.0",
+                        "--run-context", str(ctx_custom), "--input-json", '{"selftest": false}',
+                    ],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(p_bad_res.returncode, 1, p_bad_res.stdout)
+                out_br = json.loads(p_bad_res.stdout)
+                self.assertTrue(any(f["code"] == "RUN_RESULT_TARGET_GIT_ROOT_MISMATCH" for f in out_br["output"]["findings"]))
+
+            # 7d. Tool emitting spoofed target_git_root -> post-execution reject (invalid_output)
+            spoofed_out = {
+                "schema_version": "1.0",
+                "check_id": "CHK-SPOOF-1",
+                "check_name": "contract_validator",
+                "tool_id": "contract_validator",
+                "tool_version": "1.0.0",
+                "task_id": "HRN-20261206-001",
+                "request_version": 1,
+                "assignment_id": "ASG-01",
+                "step_id": "STEP-01",
+                "run_id": "RUN-001",
+                "target_git_root": "90_common/devenv-ai-harness",
+                "executed_at": "2026-12-06T12:00:00Z",
+                "status": "pass",
+                "required": True,
+                "summary": "spoofed",
+                "metrics": {"duration_ms": 1, "checked_files": 1, "errors": 0, "warnings": 0},
+                "findings": [],
+            }
+            code_sp, res_sp = gcu3.run_tool(
+                REPO_ROOT, "contract_validator", role="skill_leader", version_pin="1.0.0",
+                raw_input={"selftest": False}, run_context_path=ctx_custom,
+                spawner=lambda cmd: subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(spoofed_out), stderr=""),
+            )
+            self.assertEqual(code_sp, 3)
+            self.assertEqual(res_sp["failure_classification"], "invalid_output")
+            self.assertIn("output_target_git_root_mismatch", res_sp["error"])
+
+            # 7e. Direct --operational without --target-git-root must exit non-zero (argparse error)
+            for script_name in ("check_team_harness.py", "contract_validator.py"):
+                p_no_tgr = subprocess.run(
+                    [
+                        sys.executable, str(REPO_ROOT / "scripts" / script_name),
+                        "--operational", "--task-root", str(custom_root),
+                        "--task-id", "HRN-20261206-001", "--request-version", "1",
+                        "--assignment-id", "ASG-01", "--step-id", "STEP-01", "--run-id", "RUN-001",
+                    ],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(p_no_tgr.returncode, 0)
+
     # --- SOL-S3-04: Direct canonical contract lookup (unknown assignment, missing leader auth, wall-time-only) ---
     def test_sol_s3_04_canonical_dispatch_and_pure_recovery_decisions(self) -> None:
         req = cv.load_yaml_strict(REPO_ROOT / "templates" / "task-request.yml")
@@ -567,6 +711,7 @@ class TestStep3ContractsAndToolsV2(unittest.TestCase):
                 "--operational", "--task-root", str(pos1_root),
                 "--task-id", "HRN-20261206-001", "--request-version", "1",
                 "--assignment-id", "ASG-01", "--step-id", "STEP-01", "--run-id", "RUN-001",
+                "--target-git-root", "90_common/devenv-ai-harness",
             ],
             capture_output=True, text=True, check=False,
         )

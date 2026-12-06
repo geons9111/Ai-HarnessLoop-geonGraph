@@ -14,6 +14,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import adapter_loader as al  # noqa: E402
 import contract_validator as cv  # noqa: E402
 
 
@@ -87,6 +88,7 @@ def run_checker_cli(
     parser.add_argument("--assignment-id", default=None)
     parser.add_argument("--step-id", default="STEP-01")
     parser.add_argument("--run-id", default="RUN-001")
+    parser.add_argument("--target-git-root", default=None)
     args = parser.parse_args(argv)
 
     repo_root = pathlib.Path(args.repo_root).resolve()
@@ -102,7 +104,7 @@ def run_checker_cli(
             checked = 1
             if not chk_schema.is_file():
                 findings.append({"severity": "error", "code": "MISSING_SCHEMA", "message": "templates/check.schema.json missing", "path": "templates/check.schema.json", "line": None})
-            target_git = "90_common/devenv-ai-harness"
+            target_git = args.target_git_root or str(al.load_adapter(repo_root).get("harness_rel") or ".")
         rc, doc = make_check_doc(
             tool_id=tool_id,
             check_name=check_name,
@@ -129,6 +131,15 @@ def run_checker_cli(
     checked, findings, target_git = op_fn(
         repo_root, task_root, args.task_id, args.request_version, args.assignment_id, args.step_id, args.run_id
     )
+    if args.target_git_root and target_git != args.target_git_root:
+        findings.append({
+            "severity": "error",
+            "code": "TARGET_GIT_ROOT_MISMATCH",
+            "message": f"Task target_git_root '{target_git}' does not match runner-pinned '{args.target_git_root}'",
+            "path": f".agents/.tasks/{args.task_id}/task-request.yml",
+            "line": None,
+        })
+        target_git = args.target_git_root
     rc, doc = make_check_doc(
         tool_id=tool_id,
         check_name=check_name,

@@ -223,7 +223,7 @@
 
 - **ツール2段階承認・スキーマ・起動前／起動後検査の分離（`tool-manifest.yml`、SOL-C06）**：
   - `invocation.executable` と `invocation.args`（配列）を分離し、`invocation.output_schema_ref` は実 JSON Schema **`templates/check.schema.json`** を参照する（例示 `check.json` をスキーマとして渡さない）。
-  - `invocation.input_schema_ref` の `default` 値適用および `arg_mapping`（例：`selftest: true` → `when_true_append_args: ["--selftest"]`）の展開は、呼出器 **`gcu3_tool_runner`（`gcu3 tool run`）** が責任を持って実行する。
+  - `invocation.input_schema_ref` の `default` 値適用および `arg_mapping`（例：`selftest: true` → `when_true_append_args: ["--selftest"]`）の展開は、正規呼出器 **`harness tool run`（`scripts/harness.py`、互換別名 `gcu3 tool run`）** が責任を持って実行する。
   - **起動前検査（Pre-launch：1項目でも不一致なら起動を拒否）**：
     1. **登録状態**：`approval.status == "registered"` かつ `approval.operational_registration_approval.approved == true`（`sandbox_approved` のみでの運用起動禁止）。
     2. **承認済み経路・版・ハッシュの一致**：
@@ -301,7 +301,7 @@
 | 1.8 | [templates/inbox-command.yml](templates/inbox-command.yml) | 1ファイル1作成者（追記専用）の `inbox/` 操作要求（§5.2 権限表準拠） |
 | 1.8 | [templates/events.jsonl.example](templates/events.jsonl.example) | `events.jsonl` 追記イベント書式例（時刻・`attempted_lease_epoch` 整合済み） |
 | 1.9 | [templates/tool-manifest.yml](templates/tool-manifest.yml) | MCP 代替 Tool Catalog / manifest（2段階承認ハッシュ・`executable`/`args`・`check.schema.json` 参照） |
-| 1.9 | [templates/tool-input.schema.json](templates/tool-input.schema.json) | ツール共通入力 JSON Schema（`gcu3_tool_runner` デフォルト適用・`arg_mapping` 対象） |
+| 1.9 | [templates/tool-input.schema.json](templates/tool-input.schema.json) | ツール共通入力 JSON Schema（`scripts/harness.py` デフォルト適用・`arg_mapping` 対象） |
 | 1.10 | [templates/board.yml](templates/board.yml) | Skill Leader 単位の作業状況板（絶対規則参照／申告部［Leader］／実測部［PMO］／課題） |
 | 9.1 | [tests/fixtures/result_set_hash_vector.json](tests/fixtures/result_set_hash_vector.json) | `result_set_hash` 固定正常テストベクトル（再計算検証基準） |
 | 9.1 | [tests/fixtures/pos_01_complete/](tests/fixtures/pos_01_complete/) | 実行可能検証経路でそのまま読み込める正常完了フィクスチャ一式（完了命令・結果・3種 `*.check.json`・`gate3-GATE3-001.json` 含む） |
@@ -312,4 +312,4 @@
 ## 8. 現行スクリプト調査・後続作業との関係
 
 - VM 上の現行スクリプトの機能抽出は読み取り専用で並行実施し、切替前に作成目録第10節および `docs/harness-requirements.md` §5 へ照合する。
-- 本書および `templates/` の確定は文書・契約設計段階であり、ST（単体検査＋ファイル間契約検査＋最小ツールカタログによる `gcu3 tool list/describe/run` 実行証跡）、SC（VM 実行・symlink 互換・Doxygen 実出力）、RG（現行機能回帰）および外部判定経路の社内承認は後続段階で証跡をもって検証する。
+- 本書および `templates/` の確定は文書・契約設計段階であり、ST（単体検査＋ファイル間契約検査＋最小ツールカタログによる正規 CLI `harness tool list/describe/run`［互換別名 `gcu3`］実行証跡）、SC（VM 実行・symlink 互換・Doxygen 実出力）、RG（現行機能回帰）および外部判定経路の社内承認は後続段階で証跡をもって検証する。

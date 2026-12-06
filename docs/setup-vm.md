@@ -37,7 +37,14 @@ powershell -ExecutionPolicy Bypass -File adapters\windows\verify_on_windows.ps1
 powershell -ExecutionPolicy Bypass -File adapters\windows\pmo.ps1 help
 ```
 
-### D. GCU3 製品リポジトリ組込み（`--adapter gcu3`、C10）
+### D. GCU3 製品リポジトリ組込み（`--adapter gcu3`、C10 — 隔離事前点検 → Sol/PM 承認 → 切替設置）
+1. **隔離済み試用 checkout での事前点検**（本番製品ツリー無変更、`verify_on_vm.sh` は事前点検用であり切替承認そのものではない）：
+```bash
+# 例: /tmp/trial_product_checkout 等の隔離コピー上で事前点検を実施
+bash scripts/install_symlinks.sh --product-root /tmp/trial_product_checkout --adapter gcu3
+bash scripts/verify_on_vm.sh --adapter gcu3 --product-root /tmp/trial_product_checkout
+```
+2. **Sol 確認・PM 切替承認後の本番設置**（PM 承認後のみ製品側設置点と常駐サービスを有効化）：
 ```bash
 cd 90_common/devenv-ai-harness
 chmod +x scripts/*.sh adapters/gcu3/*.sh .githooks/pre-commit

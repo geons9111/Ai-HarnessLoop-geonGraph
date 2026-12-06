@@ -666,6 +666,7 @@ def run_bounded_step(
         "assignment_id": assignment_id,
         "step_id": step_id,
         "run_id": run_id,
+        "target_git_root": target_git_root,
         "caller_role": "member",
         "plan_sha256": cv.file_raw_sha256(plan_path),
         "run_token": f"{task_id}:{run_id}",

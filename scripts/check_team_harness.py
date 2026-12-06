@@ -21,6 +21,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import adapter_loader as al  # noqa: E402
 import contract_validator as cv  # noqa: E402
 
 
@@ -51,6 +52,7 @@ def run_diagnostics(
     assignment_id: str = "ASG-00",
     step_id: str = "STEP-00",
     run_id: str = "RUN-000",
+    target_git_root: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     t0 = time.monotonic()
     findings: List[Dict[str, Any]] = []
@@ -138,12 +140,15 @@ def run_diagnostics(
 
     # 4. In operational mode, verify actual task files exist and match context under task_root (SOL-S3-03)
     if not selftest_mode:
+        if not target_git_root or not isinstance(target_git_root, str) or not target_git_root.strip():
+            findings.append({"severity": "error", "code": "MISSING_TARGET_GIT_ROOT", "message": "Operational mode requires --target-git-root", "path": None, "line": None})
         if task_root is None:
             findings.append({"severity": "error", "code": "MISSING_TASK_ROOT", "message": "Operational mode requires --task-root", "path": None, "line": None})
         else:
             troot = task_root / ".agents" / ".tasks" / task_id
             req_p = troot / "task-request.yml"
             plan_p = troot / "assignments" / assignment_id / "task-plan.yml"
+            res_p = troot / "runs" / run_id / "result.yml"
             checked_files += 2
             if not req_p.is_file():
                 findings.append({"severity": "error", "code": "MISSING_TASK_REQUEST", "message": f"Actual task-request.yml missing under {task_root}", "path": f".agents/.tasks/{task_id}/task-request.yml", "line": None})
@@ -152,6 +157,8 @@ def run_diagnostics(
                     req_d = cv.load_yaml_strict(req_p)
                     if req_d.get("task_id") != task_id or req_d.get("request_version") != request_version:
                         findings.append({"severity": "error", "code": "TASK_REQUEST_CONTEXT_MISMATCH", "message": "Actual task-request.yml context mismatch", "path": f".agents/.tasks/{task_id}/task-request.yml", "line": None})
+                    if target_git_root and req_d.get("target_git_root") != target_git_root:
+                        findings.append({"severity": "error", "code": "TASK_REQUEST_TARGET_GIT_ROOT_MISMATCH", "message": f"task-request.yml target_git_root '{req_d.get('target_git_root')}' != '{target_git_root}'", "path": f".agents/.tasks/{task_id}/task-request.yml", "line": None})
                 except Exception as exc:
                     findings.append({"severity": "error", "code": "TASK_REQUEST_PARSE_ERROR", "message": str(exc), "path": f".agents/.tasks/{task_id}/task-request.yml", "line": None})
             if not plan_p.is_file():
@@ -163,6 +170,14 @@ def run_diagnostics(
                         findings.append({"severity": "error", "code": "TASK_PLAN_CONTEXT_MISMATCH", "message": "Actual task-plan.yml context mismatch", "path": f".agents/.tasks/{task_id}/assignments/{assignment_id}/task-plan.yml", "line": None})
                 except Exception as exc:
                     findings.append({"severity": "error", "code": "TASK_PLAN_PARSE_ERROR", "message": str(exc), "path": f".agents/.tasks/{task_id}/assignments/{assignment_id}/task-plan.yml", "line": None})
+            if res_p.is_file() and target_git_root:
+                checked_files += 1
+                try:
+                    res_d = cv.load_yaml_strict(res_p)
+                    if res_d.get("target_git_root") != target_git_root:
+                        findings.append({"severity": "error", "code": "RUN_RESULT_TARGET_GIT_ROOT_MISMATCH", "message": f"result.yml target_git_root '{res_d.get('target_git_root')}' != '{target_git_root}'", "path": f".agents/.tasks/{task_id}/runs/{run_id}/result.yml", "line": None})
+                except Exception as exc:
+                    findings.append({"severity": "error", "code": "RUN_RESULT_PARSE_ERROR", "message": str(exc), "path": f".agents/.tasks/{task_id}/runs/{run_id}/result.yml", "line": None})
 
     dur = max(0, int((time.monotonic() - t0) * 1000))
     has_err = any(f["severity"] == "error" for f in findings)
@@ -175,6 +190,7 @@ def run_diagnostics(
     )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     prefix = "SELFTEST-HARNESS" if selftest_mode else "CHK-HARNESS"
+    effective_tgr = target_git_root if not selftest_mode and target_git_root else (target_git_root or str(al.load_adapter(repo_root).get("harness_rel") or "."))
     out = {
         "schema_version": "1.0",
         "check_id": f"{prefix}-{int(time.time())}",
@@ -186,7 +202,7 @@ def run_diagnostics(
         "assignment_id": "ASG-00" if selftest_mode else assignment_id,
         "step_id": "STEP-00" if selftest_mode else step_id,
         "run_id": "RUN-000" if selftest_mode else run_id,
-        "target_git_root": "90_common/devenv-ai-harness",
+        "target_git_root": effective_tgr or ".",
         "executed_at": now,
         "status": status,
         "required": False if selftest_mode else True,
@@ -214,14 +230,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--assignment-id", default=None)
     parser.add_argument("--step-id", default=None)
     parser.add_argument("--run-id", default=None)
+    parser.add_argument("--target-git-root", default=None)
     args = parser.parse_args(argv)
 
     repo_root = pathlib.Path(args.repo_root).resolve()
     if args.selftest:
-        code, out = run_diagnostics(repo_root, selftest_mode=True)
+        code, out = run_diagnostics(repo_root, selftest_mode=True, target_git_root=args.target_git_root)
     else:
-        if not all([args.task_root, args.task_id, args.assignment_id, args.step_id, args.run_id]):
-            parser.error("--operational requires --task-root, --task-id, --assignment-id, --step-id, and --run-id")
+        if not all([args.task_root, args.task_id, args.assignment_id, args.step_id, args.run_id, args.target_git_root]):
+            parser.error("--operational requires --task-root, --task-id, --assignment-id, --step-id, --run-id, and --target-git-root")
         code, out = run_diagnostics(
             repo_root,
             selftest_mode=False,
@@ -231,6 +248,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             assignment_id=args.assignment_id,
             step_id=args.step_id,
             run_id=args.run_id,
+            target_git_root=args.target_git_root,
         )
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return code

@@ -78,15 +78,28 @@ def _load_and_verify_runner_context(
     if not isinstance(ctx, dict):
         return False, "pre_launch_runner_context_not_object", None
 
-    for k in ("task_root", "task_id", "request_version", "assignment_id", "step_id", "run_id", "caller_role", "plan_sha256"):
+    for k in ("task_root", "task_id", "request_version", "assignment_id", "step_id", "run_id", "target_git_root", "caller_role", "plan_sha256"):
         if k not in ctx or ctx[k] is None or ctx[k] == "":
             return False, f"pre_launch_runner_context_missing_field:{k}", None
+    if not isinstance(ctx["target_git_root"], str) or not ctx["target_git_root"].strip():
+        return False, "pre_launch_runner_context_invalid_target_git_root", None
     if not cv._is_pos_int(ctx["request_version"]):
         return False, "pre_launch_runner_context_invalid_request_version", None
     if claimed_role != ctx["caller_role"]:
         return False, f"pre_launch_caller_role_context_mismatch:claimed={claimed_role},runner_ctx={ctx['caller_role']}", None
 
     task_root = pathlib.Path(ctx["task_root"]).resolve()
+    req_path = task_root / ".agents" / ".tasks" / ctx["task_id"] / "task-request.yml"
+    if not req_path.is_file():
+        return False, f"pre_launch_task_request_missing:{req_path}", None
+    try:
+        req_doc = cv.load_yaml_strict(req_path)
+    except Exception as exc:
+        return False, f"pre_launch_task_request_parse_error:{exc}", None
+    if req_doc.get("task_id") != ctx["task_id"] or req_doc.get("request_version") != ctx["request_version"]:
+        return False, "pre_launch_task_request_context_mismatch", None
+    if req_doc.get("target_git_root") != ctx["target_git_root"]:
+        return False, f"pre_launch_target_git_root_mismatch:ctx={ctx['target_git_root']},req={req_doc.get('target_git_root')}", None
     plan_path = task_root / ".agents" / ".tasks" / ctx["task_id"] / "assignments" / ctx["assignment_id"] / "task-plan.yml"
     if not plan_path.is_file():
         return False, f"pre_launch_plan_file_missing:{plan_path}", None
@@ -218,6 +231,7 @@ def pre_launch_check(
             "--assignment-id", str(verified_ctx["assignment_id"]),
             "--step-id", str(verified_ctx["step_id"]),
             "--run-id", str(verified_ctx["run_id"]),
+            "--target-git-root", str(verified_ctx["target_git_root"]),
         ])
     else:
         args_list.extend(["--repo-root", str(repo_root)])
@@ -285,6 +299,18 @@ def run_tool(
             "error": f"output_schema_validation_failed:{';'.join(out_errs)}",
             "exit_code": proc.returncode,
         }
+
+    is_selftest = isinstance(raw_input, dict) and raw_input.get("selftest") is True
+    if not is_selftest and run_context_path is not None and run_context_path.is_file():
+        expected_tgr = json.loads(run_context_path.read_text(encoding="utf-8")).get("target_git_root")
+        if parsed_out.get("target_git_root") != expected_tgr:
+            return 3, {
+                "ok": False,
+                "stage": "post_execution",
+                "failure_classification": "invalid_output",
+                "error": f"output_target_git_root_mismatch:expected={expected_tgr},actual={parsed_out.get('target_git_root')}",
+                "exit_code": proc.returncode,
+            }
 
     return proc.returncode, {"ok": proc.returncode == 0, "stage": "completed", "output": parsed_out}
 

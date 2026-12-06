@@ -1,55 +1,52 @@
-schema_version: "1.0"
-tool_id: "check_team_harness"
-display_name: "GCU3 Harness Diagnostics"
-version: "1.0.0"
-index_ref: "90_common/devenv-ai-harness/docs/tool-index.md#check_team_harness"
-
+schema_version: '1.0'
+tool_id: check_team_harness
+display_name: GCU3 Harness Diagnostics
+version: 1.0.0
+index_ref: 90_common/devenv-ai-harness/docs/tool-index.md#check_team_harness
 source:
-  origin_kind: "local_internal"
+  origin_kind: local_internal
   url: null
-  license: "internal"
-  vendor_path: "90_common/devenv-ai-harness/scripts/check_team_harness.py"
-  sha256: "sha256:dc24ecba825be4936fba6a253c44729dea0cf22732d79645bdba1a9c13192202"
-
+  license: internal
+  vendor_path: 90_common/devenv-ai-harness/scripts/check_team_harness.py
+  sha256: sha256:9462fc2581c4dcdc2695e861e4f5ecb756eb4a63b7620320870e0de437e68676
 approval:
-  status: "registered"
+  status: registered
   sandbox_execution_approval:
     approved: true
-    approved_by: "pm"
-    approved_at: "2026-12-06T04:38:00Z"
-    candidate_id: "CAND-check_team_harness-1.0.0"
-    candidate_version: "1.0.0"
-    candidate_sha256: "sha256:dc24ecba825be4936fba6a253c44729dea0cf22732d79645bdba1a9c13192202"
+    approved_by: pm
+    approved_at: '2026-12-06T04:38:00Z'
+    candidate_id: CAND-check_team_harness-1.0.0
+    candidate_version: 1.0.0
+    candidate_sha256: sha256:dc24ecba825be4936fba6a253c44729dea0cf22732d79645bdba1a9c13192202
     isolation_verified: true
-    isolation_evidence_ref: "90_common/devenv-ai-harness/tests/test_step3_contracts_and_tools.py"
+    isolation_evidence_ref: 90_common/devenv-ai-harness/tests/test_step3_contracts_and_tools.py
   operational_registration_approval:
     approved: true
-    approved_by: "pm"
-    approved_at: "2026-12-06T04:38:00Z"
-    vendor_path: "90_common/devenv-ai-harness/scripts/check_team_harness.py"
-    vendor_version: "1.0.0"
-    vendor_sha256: "sha256:dc24ecba825be4936fba6a253c44729dea0cf22732d79645bdba1a9c13192202"
-    regression_evidence_ref: "90_common/devenv-ai-harness/tests/test_step3_contracts_and_tools.py"
-
+    approved_by: pm
+    approved_at: '2026-12-06T04:38:00Z'
+    vendor_path: 90_common/devenv-ai-harness/scripts/check_team_harness.py
+    vendor_version: 1.0.0
+    vendor_sha256: sha256:9462fc2581c4dcdc2695e861e4f5ecb756eb4a63b7620320870e0de437e68676
+    regression_evidence_ref: 90_common/devenv-ai-harness/tests/test_step3_contracts_and_tools.py
 invocation:
-  executable: "python3"
+  executable: python3
   args:
-    - "90_common/devenv-ai-harness/scripts/check_team_harness.py"
+  - 90_common/devenv-ai-harness/scripts/check_team_harness.py
   target_script_arg_index: 0
-  input_schema_ref: "templates/tool-input.schema.json"
-  output_schema_ref: "templates/check.schema.json"
-  default_input_owner: "gcu3_tool_runner"
+  input_schema_ref: templates/tool-input.schema.json
+  output_schema_ref: templates/check.schema.json
+  default_input_owner: gcu3_tool_runner
   arg_mapping:
     selftest:
       when_true_append_args:
-        - "--selftest"
+      - --selftest
       when_false_append_args:
-        - "--operational"
+      - --operational
   permissions:
     network_access: false
     filesystem_write: false
-    side_effects: "none"
+    side_effects: none
   allowed_roles:
-    - "pmo"
-    - "skill_leader"
-    - "member"
+  - pmo
+  - skill_leader
+  - member
