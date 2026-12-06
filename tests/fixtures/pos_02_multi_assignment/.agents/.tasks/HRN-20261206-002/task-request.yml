@@ -1,0 +1,47 @@
+schema_version: '1.0'
+task_id: HRN-20261206-002
+request_version: 1
+created_at: '2026-12-06T00:00:00Z'
+updated_at: '2026-12-06T00:00:00Z'
+lease_id: LEASE-20261206T000000Z-pm01
+lease_epoch: 1
+target_git_root: 90_common/devenv-ai-harness
+target_repo_kind: harness_submodule
+purpose: Multi-assignment completion verification fixture
+read_scope:
+- 90_common/devenv-ai-harness/**
+write_scope:
+- 90_common/devenv-ai-harness/docs/**
+acceptance:
+- All required assignments and steps pass
+prohibited:
+- No product directory changes
+priority: normal
+budget:
+  max_wall_minutes: 120
+  max_runs_total: 12
+  max_external_calls: 10
+required_approvals: []
+assignments:
+- assignment_id: ASG-01
+  skill_name: design-leader
+  objective: Design
+  required: true
+  depends_on: []
+  write_scope:
+  - 90_common/devenv-ai-harness/docs/**
+  budget:
+    max_wall_minutes: 60
+    max_runs: 4
+- assignment_id: ASG-02
+  skill_name: verify-leader
+  objective: Verify
+  required: true
+  depends_on:
+  - ASG-01
+  write_scope:
+  - 90_common/devenv-ai-harness/tests/**
+  budget:
+    max_wall_minutes: 60
+    max_runs: 4
+answers: []

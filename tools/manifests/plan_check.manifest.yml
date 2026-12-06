@@ -1,0 +1,55 @@
+schema_version: "1.0"
+tool_id: "plan_check"
+display_name: "GCU3 Task Plan Checker (5.3)"
+version: "1.0.0"
+index_ref: "90_common/devenv-ai-harness/docs/tool-index.md#plan_check"
+
+source:
+  origin_kind: "local_internal"
+  url: null
+  license: "internal"
+  vendor_path: "90_common/devenv-ai-harness/scripts/plan_check.py"
+  sha256: "sha256:264abf2e540361eced9393d37cd854e006a1671d098f8ed9b030730e4d5b5613"
+
+approval:
+  status: "registered"
+  sandbox_execution_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T09:58:00Z"
+    candidate_id: "CAND-plan_check-1.0.0"
+    candidate_version: "1.0.0"
+    candidate_sha256: "sha256:264abf2e540361eced9393d37cd854e006a1671d098f8ed9b030730e4d5b5613"
+    isolation_verified: true
+    isolation_evidence_ref: "90_common/devenv-ai-harness/tests/test_step6_gates_jev_pm.py"
+  operational_registration_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T09:58:00Z"
+    vendor_path: "90_common/devenv-ai-harness/scripts/plan_check.py"
+    vendor_version: "1.0.0"
+    vendor_sha256: "sha256:264abf2e540361eced9393d37cd854e006a1671d098f8ed9b030730e4d5b5613"
+    regression_evidence_ref: "90_common/devenv-ai-harness/tests/test_step6_gates_jev_pm.py"
+
+invocation:
+  executable: "python3"
+  args:
+    - "90_common/devenv-ai-harness/scripts/plan_check.py"
+  target_script_arg_index: 0
+  input_schema_ref: "templates/tool-input.schema.json"
+  output_schema_ref: "templates/check.schema.json"
+  default_input_owner: "gcu3_tool_runner"
+  arg_mapping:
+    selftest:
+      when_true_append_args:
+        - "--selftest"
+      when_false_append_args:
+        - "--operational"
+  permissions:
+    network_access: false
+    filesystem_write: false
+    side_effects: "none"
+  allowed_roles:
+    - "pmo"
+    - "skill_leader"
+    - "member"

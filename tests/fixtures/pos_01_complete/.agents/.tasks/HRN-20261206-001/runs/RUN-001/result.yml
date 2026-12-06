@@ -1,0 +1,59 @@
+# 1.4 result.yml（実行単位・単一 writer: 信頼された実行器［関門2］）
+# 観測事実（facts）と Member 申告（claims）を分離する。
+# 異常終了・timeout・結果欠落・境界拒否時も実行器が必ず失敗証跡として生成する。
+# 注：未起動（boundary_rejected）時は facts.exit_code=null, facts.changed_files=[] とし、
+#     失敗系（failed/timed_out/aborted/boundary_rejected/unobservable）では facts.failure_classification を必須とする。
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+assignment_id: "ASG-01"
+plan_version: 1
+step_id: "STEP-01"
+run_id: "RUN-001"
+attempt_index: 1 # 1=初回, 2..4=改善再試行（最大4）
+target_git_root: "90_common/devenv-ai-harness"
+
+# 開始時に固定した入力・ツール版（tool-manifest.yml の vendor_sha256 と一致）
+pinned_inputs:
+  snapshot_ref: "refs/harness/snapshots/HRN-20261206-001/RUN-001"
+  base_commit: "1111111111111111111111111111111111111111"
+  tools:
+    - tool_id: "check_team_harness"
+      version_pin: "1.0.0"
+      sha256: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+# Hook 非依存の事前強制境界の確立結果（SOL-01）
+pre_execution_boundary:
+  enforced_without_hook: true
+  isolation_mode: "worktree_ro_bind" # 2.4・10.1 で詳細確定
+  boundary_established: true
+  rejection_reason: null
+
+# 実行器の観測事実（ObservedRunStatus: pending_rerun は含めない、SOL-C07）
+facts:
+  started_at: "2026-12-06T00:10:00Z"
+  finished_at: "2026-12-06T00:15:30Z"
+  exit_code: 0
+  run_status: "passed" # Enum ObservedRunStatus: queued | running | passed | failed | timed_out | aborted | boundary_rejected | unobservable
+  facts_verified: true
+  changed_files:
+    - "90_common/devenv-ai-harness/docs/example.md"
+  scope_violation_detected: false
+  # 必須検査集合 = 関門2ポリシー必須検査（scope_and_lint）∪ task-plan.yml steps[].verification.checks
+  check_refs:
+    - check_name: "scope_and_lint"
+      path: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/scope_and_lint.check.json"
+      status: "pass"
+    - check_name: "plan_check"
+      path: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/plan_check.check.json"
+      status: "pass"
+    - check_name: "check_team_harness"
+      path: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/check_team_harness.check.json"
+      status: "pass"
+  failure_classification: null # passed 時は null。失敗系時は Enum FailureClass 必須
+
+# Member 申告への参照（claims：facts と分離）
+claims:
+  handoff_present: true
+  handoff_path: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/handoff.yml"
+  claimed_status: "completed"

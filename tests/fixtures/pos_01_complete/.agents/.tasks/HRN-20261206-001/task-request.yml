@@ -1,0 +1,68 @@
+# 1.1 task-request.yml（全AI共通単一様式・単一 writer: 有効 lease PM）
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+created_at: "2026-12-06T00:00:00Z"
+updated_at: "2026-12-06T00:00:00Z"
+lease_id: "LEASE-20261206T000000Z-pm01"
+lease_epoch: 1
+
+# 対象 Git ルート（submodule 内作業時は submodule を指定。親リポジトリ設置変更時は product_root）
+target_git_root: "90_common/devenv-ai-harness"
+target_repo_kind: "harness_submodule" # harness_submodule | product_root
+
+# 必須5キー（既存契約より継承）
+purpose: "作業目的を簡潔に記述する（専門実装計画は書かない）"
+read_scope:
+  - "90_common/devenv-ai-harness/**"
+write_scope:
+  - "90_common/devenv-ai-harness/docs/**"
+acceptance:
+  - "HRN-REQ-nnn に対する検証条件が PASS すること"
+prohibited:
+  - "製品ディレクトリ（00_input/〜80_* 等）の変更禁止"
+  - "承認済み設置点・事前承認例外以外の親リポジトリ変更禁止"
+
+# 全体制約・優先順位・全体予算（PM 所有）
+priority: "normal" # low | normal | high | critical
+budget:
+  max_wall_minutes: 120
+  max_runs_total: 12
+  max_external_calls: 10
+
+# 事前承認要件（承認不要時は空配列 [] に統一。必要承認のみ登録し、not_required は使用しない、SOL-C02）
+required_approvals: []
+# 必要時の記載例（approved 時は approved_by / approved_at / target_task_id / approved_scope / approval_evidence_ref 必須）：
+# - approval_id: "APR-01"
+#   description: "親リポジトリ Doxygen 除外設定変更の事前承認例外"
+#   status: "approved" # pending | approved | rejected
+#   approved_by: "user"
+#   approved_at: "2026-12-06T00:05:00Z"
+#   target_task_id: "HRN-20261206-001"
+#   approved_scope: "90_common/tools/build-doxygen/Doxyfile"
+#   approval_evidence_ref: ".agents/.tasks/HRN-20261206-001/evidence/approval-APR-01.txt"
+
+# Skill 割当と Skill 間依存（PM は「どの Skill に・どの順で・どこまで」のみ指定）
+assignments:
+  - assignment_id: "ASG-01"
+    skill_name: "design-leader"
+    objective: "割当範囲の目的"
+    required: true
+    depends_on: []
+    write_scope:
+      - "90_common/devenv-ai-harness/docs/**"
+    budget:
+      max_wall_minutes: 60
+      max_runs: 4 # L1 上限：初回1回＋改善再試行最大3回
+
+# 人への判断要求の回答記録（PMO 自動報告とは分離）
+answers: []
+# 例:
+# - question_id: "Q-01"
+#   asked_at: "2026-12-06T01:00:00Z"
+#   options: ["A", "B"]
+#   pm_recommendation: "A"
+#   selected_option: "A"
+#   answered_by: "user"
+#   answered_at: "2026-12-06T01:10:00Z"
+#   rationale: "理由"

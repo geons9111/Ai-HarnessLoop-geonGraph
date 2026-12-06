@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "vector_id": "VEC-RESULT-SET-HASH-001",
+  "description": "Canonical result_set_hash test vector computed from raw bytes of templates/result.yml (UTF-8, ASCII-sorted, LF-delimited with trailing LF).",
+  "request_version": 1,
+  "inputs": [
+    {
+      "assignment_id": "ASG-01",
+      "step_id": "STEP-01",
+      "run_id": "RUN-001",
+      "result_file": "templates/result.yml",
+      "expected_result_sha256": "sha256:d7f9bbd551222e500118f53958af2c80aa5ac8dc6ec9abcad5810177025f03b7"
+    }
+  ],
+  "canonical_serialization_utf8": "ASG-01:STEP-01:RUN-001:sha256:d7f9bbd551222e500118f53958af2c80aa5ac8dc6ec9abcad5810177025f03b7\n",
+  "expected_result_set_hash": "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511",
+  "negative_cases": [
+    "missing_required_step -> reject (result_set_hash=null)",
+    "duplicate_assignment_step -> reject (result_set_hash=null)",
+    "pending_rerun_or_unverified -> reject (result_set_hash=null)"
+  ]
+}

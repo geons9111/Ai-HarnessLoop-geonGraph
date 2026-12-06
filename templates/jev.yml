@@ -1,0 +1,55 @@
+# 1.7 jev.yml（JEV 判定記録実体・単一 writer: jev_eval.py）
+# 入力は検査結果の事実のみ（PM 自然文除外）。外部送信前に egress_guard.py を通過（fail-closed）。
+schema_version: "1.0"
+trial_id: "TRIAL-01"
+task_id: "HRN-20261206-001"
+request_version: 1
+assignment_id: "ASG-01"
+run_id: "RUN-001"
+evaluated_at: "2026-12-06T00:18:00Z"
+
+# 判定入力（判断スキルの決定値範囲に限定、事実参照のみ）
+question_type: "result_classification"
+candidate_values:
+  - "accept"
+  - "retry"
+  - "escalate"
+fact_input_refs:
+  - ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/scope_and_lint.check.json"
+pm_free_text_included: false # 常に false であること
+
+# 外部送信前の機密検査（pass 以外は送信遮断・fail-closed、SOL-07）
+egress_check:
+  checked_at: "2026-12-06T00:17:59Z"
+  status: "pass" # pass | blocked_sensitive | blocked_guard_error
+  blocked: false
+
+# 経路診断・選択結果（Jev -> Microsoft-Decision-1.1 -> MAI Code 2。M365 Copilot は対象外、SOL-06）
+route_diagnostics:
+  jev: "prohibited_unapproved" # ok | prohibited_unapproved | prohibited_unconfigured | route_error
+  decision: "prohibited_unapproved"
+  ensemble: "ok"
+
+method: "ensemble" # jev | decision | ensemble | none
+model_name: "MAI-Code-2"
+model_version: "vm-copilot-cli"
+route_status: "ok" # Enum RouteStatus: ok | prohibited_unapproved | prohibited_unconfigured | route_error | below_threshold | blocked_egress | all_unavailable
+
+# 校正区分・スコア分離（MAI の投票一致率を校正済み確率とみなさない）
+# calibrated: true 時は calibration_evidence_ref（非 null）必須。method × route_status の組合せ制約は README.md §6.4 を正本とする。
+calibrated: false # Enum CalibrationState: true（根拠確認済み版のみ） | "unverified" | false
+calibration_evidence_ref: null
+probability: null
+# Jev / Decision 時の例:
+# probability:
+#   top1_confidence: 0.85
+#   margin_top2: 0.30
+vote_agreement:
+  matched_votes: 3
+  total_votes: 3
+  agreement_ratio: 1.0
+
+selected_value: "accept" # ok 時のみ決定値。below_threshold / route_error / blocked_egress / all_unavailable 時は必ず null（SOL-C07）
+top_candidate_hint: null # below_threshold 時に最高候補を参考記録する場合のみ使用（採用値ではない）
+threshold_met: true
+model_judgment_held: false # all_unavailable または blocked_egress 時 true（モデル判定のみ保留、全作業自動停止ではない）

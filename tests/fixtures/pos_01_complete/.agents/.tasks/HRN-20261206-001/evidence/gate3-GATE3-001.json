@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0",
+  "evidence_id": "GATE3-001",
+  "task_id": "HRN-20261206-001",
+  "request_version": 1,
+  "result_set_hash": "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511",
+  "executed_by": "pmo",
+  "tool_id": "stop_gate",
+  "tool_version": "1.0.0",
+  "executed_at": "2026-12-06T00:22:00Z",
+  "overall_status": "pass",
+  "note": "Gate3 PASS is review evidence only; PMO verifies gate3_latest, 4-field evaluated_runs set match, recomputed result_set_hash, required checks, and all 6 conditions in README §6.2 before transitioning to completed.",
+  "checks": {
+    "scope": "pass",
+    "jev_gate": "pass",
+    "review_claim": "pass",
+    "lint": "pass"
+  },
+  "evaluated_runs": [
+    {
+      "assignment_id": "ASG-01",
+      "step_id": "STEP-01",
+      "run_id": "RUN-001",
+      "result_sha256": "sha256:d7f9bbd551222e500118f53958af2c80aa5ac8dc6ec9abcad5810177025f03b7"
+    }
+  ],
+  "evaluated_checks": [
+    {
+      "check_name": "scope_and_lint",
+      "assignment_id": "ASG-01",
+      "step_id": "STEP-01",
+      "run_id": "RUN-001",
+      "status": "pass",
+      "path": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/scope_and_lint.check.json"
+    },
+    {
+      "check_name": "plan_check",
+      "assignment_id": "ASG-01",
+      "step_id": "STEP-01",
+      "run_id": "RUN-001",
+      "status": "pass",
+      "path": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/plan_check.check.json"
+    },
+    {
+      "check_name": "check_team_harness",
+      "assignment_id": "ASG-01",
+      "step_id": "STEP-01",
+      "run_id": "RUN-001",
+      "status": "pass",
+      "path": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/check_team_harness.check.json"
+    }
+  ],
+  "findings": []
+}

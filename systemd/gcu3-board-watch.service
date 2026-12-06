@@ -1,0 +1,10 @@
+[Unit]
+Description=GCU3 AI Harness Board Watch Shot (2.7)
+After=gcu3-pmo.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/devenv-yoctoproject-platform/90_common/devenv-ai-harness
+ExecStart=/usr/bin/env python3 scripts/board_watch.py scan-all --repo-root %h/devenv-yoctoproject-platform/90_common/devenv-ai-harness
+StandardOutput=journal
+StandardError=journal

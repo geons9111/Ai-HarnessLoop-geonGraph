@@ -1,0 +1,15 @@
+schema_version: '1.0'
+command_id: CMD-20261206T003100Z-pm01-001
+task_id: HRN-20261206-002
+created_at: '2026-12-06T00:31:00Z'
+sender_role: pm
+sender_id: session-001
+sender_client: antigravity
+lease_id: LEASE-20261206T000000Z-pm01
+lease_epoch: 1
+action: request_complete
+request_version: 1
+target_assignment_id: null
+target_step_id: null
+expected_result_set_hash: sha256:f8d31d4ee9f54d578b2b7a7f744a4f653a1d29b544f449cdc664edefe5737525
+payload_ref: .agents/.tasks/HRN-20261206-002/judgment.yml

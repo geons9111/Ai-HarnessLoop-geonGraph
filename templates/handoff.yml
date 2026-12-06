@@ -1,0 +1,21 @@
+# 1.3 handoff.yml（実行単位・単一 writer: 担当 Member）
+# Member の主観申告のみを記録する。観測事実（result.yml）を代替・改変しない。
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+assignment_id: "ASG-01"
+plan_version: 1
+step_id: "STEP-01"
+run_id: "RUN-001"
+member_agent: "implementer"
+submitted_at: "2026-12-06T00:15:00Z"
+
+claimed_status: "completed" # completed | blocked | partial | failed
+summary: "実施内容の要約"
+claimed_outputs:
+  - path: "90_common/devenv-ai-harness/docs/example.md"
+    purpose: "作成した成果物の説明"
+commands_run_by_member:
+  - "gcu3 tool run check_team_harness --selftest"
+unresolved_issues: []
+notes_for_leader: "Leader への引継ぎ事項"

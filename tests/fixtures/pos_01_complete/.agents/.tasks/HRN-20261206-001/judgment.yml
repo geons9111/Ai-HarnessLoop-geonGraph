@@ -1,0 +1,39 @@
+# 1.6 judgment.yml（全体・完了・差戻し判断・単一 writer: 有効 lease PM）
+# decision: complete 時は result_set_hash・gate3_evidence_id が必須（SOL-02）。
+# decision が rework / pause_human / pause_improvement / abort であり結果セット未確定の場合は、
+# キーを省略せず明示的に result_set_hash: null / gate3_evidence_id: null とする（SOL-C07）。
+schema_version: "1.0"
+decision_id: "DEC-20261206-001"
+task_id: "HRN-20261206-001"
+request_version: 1
+result_set_hash: "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511"
+gate3_evidence_id: "GATE3-001"
+lease_id: "LEASE-20261206T000000Z-pm01"
+lease_epoch: 1
+sender_id: "session-001"
+sender_client: "antigravity"
+decided_at: "2026-12-06T00:25:00Z"
+
+# 決定種別（必須検査 FAIL・未承認を PM 判断で迂回不可）
+decision: "complete" # complete | rework | pause_human | pause_improvement | abort
+rationale: "全必須割当の結果・必須検査・関門3 PASS 証跡に基づく最終判断理由"
+
+# PM 基準未達時の代替検討試行記録（最大3案、1案以上で終了可、SOL-03・SOL-06）
+# 各試行は 5項目（trial_id, question_type/candidate_values, evidence_refs, result, adoption_rationale）を必須記録
+alternative_trials: []
+# 例:
+# - trial_id: "TRIAL-01"
+#   question_type: "approach_selection"
+#   candidate_values: ["method_a", "method_b"]
+#   evidence_refs:
+#     - ".agents/.tasks/HRN-20261206-001/runs/RUN-001/jev/TRIAL-01.jev.yml"
+#   result: "method_a"
+#   adoption_rationale: "検証事実に基づき method_a を採用"
+
+# L3 Harness 改善の採否判断を記録する場合のみ使用（SOL-05）
+improvement_decision:
+  hrn_improvement_task_id: null
+  source_failure_evidence_ref: null
+  applied_version: null
+  adoption: null # null | adopt | reject | rollback
+  rerun_required_with_new_run_id: false

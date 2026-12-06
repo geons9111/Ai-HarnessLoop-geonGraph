@@ -1,0 +1,55 @@
+# 1.10 board.yml（Skill Leader 単位の作業状況板）
+# 書込み権限を区画単位で厳格分離する（SOL-04）：
+# - absolute_rules_ref: 読取専用（改変禁止）
+# - declared_plan / issues: 担当 Skill Leader のみ（単一 writer）
+# - observed_actuals: PMO のみ（実行器の証跡をもとに単一反映。Leader・実行器の直接書込み禁止）
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+assignment_id: "ASG-01"
+leader_skill: "design-leader"
+
+# 1. 絶対に守る規則（版付き参照・改変禁止）
+absolute_rules_ref:
+  harness_readme_commit: "UNSET_COMMIT_SHA"
+  requirements_doc: "docs/harness-requirements.md@v3.1"
+  prohibited_summary:
+    - "製品ディレクトリ無変更"
+    - "許可 write_scope 外の書込み禁止"
+    - "未検証・結果未生成を成功としない"
+
+# 2A. 作業記録：申告部（単一 writer: 担当 Skill Leader）
+declared_plan:
+  plan_version: 1
+  updated_at: "2026-12-06T00:05:00Z"
+  items:
+    - step_id: "STEP-01"
+      work_name: "データ契約テンプレート作成"
+      owner: "implementer"
+      model: "gpt-5"
+      planned_start: "2026-12-06T00:10:00Z"
+      planned_end: "2026-12-06T00:30:00Z"
+      declared_status: "in_progress" # pending | in_progress | submitted | blocked
+
+# 2B. 作業記録：実測部（単一 writer: PMO のみ。実行器証跡から反映）
+observed_actuals:
+  updated_by: "pmo"
+  updated_at: "2026-12-06T00:15:30Z"
+  items:
+    - step_id: "STEP-01"
+      latest_run_id: "RUN-001"
+      actual_start: "2026-12-06T00:10:00Z"
+      actual_end: "2026-12-06T00:15:30Z"
+      observed_status: "passed" # Enum ObservedRunStatus: queued | running | passed | failed | timed_out | aborted | boundary_rejected | unobservable（pending_rerun 不可）
+      progress_evidence_ref: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/result.yml"
+      long_running_build_heartbeat: null # 長時間 Yocto ビルド時の進行証跡参照
+
+# 3. 課題と対応策（単一 writer: 担当 Skill Leader）
+issues: []
+# 例:
+# - issue_id: "ISS-01"
+#   summary: "課題内容"
+#   countermeasure: "対応策"
+#   impact_scope: "影響範囲"
+#   due_at: "2026-12-06T01:00:00Z"
+#   verification_result: "open" # Enum IssueVerification: open | verified_closed | escalated

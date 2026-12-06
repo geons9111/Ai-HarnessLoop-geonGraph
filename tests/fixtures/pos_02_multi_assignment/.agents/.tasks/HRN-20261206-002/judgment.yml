@@ -1,0 +1,14 @@
+schema_version: '1.0'
+decision_id: DEC-20261206-002
+task_id: HRN-20261206-002
+request_version: 1
+result_set_hash: sha256:f8d31d4ee9f54d578b2b7a7f744a4f653a1d29b544f449cdc664edefe5737525
+gate3_evidence_id: GATE3-001
+lease_id: LEASE-20261206T000000Z-pm01
+lease_epoch: 1
+sender_id: session-001
+sender_client: antigravity
+decided_at: '2026-12-06T00:28:00Z'
+decision: complete
+rationale: All 2 assignments / 3 steps passed
+alternative_trials: []

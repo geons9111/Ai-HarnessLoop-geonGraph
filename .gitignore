@@ -1,0 +1,15 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Runtime task state & ephemeral test artifacts (preserve committed test fixtures under tests/fixtures/)
+/.agents/.tasks/
+.runner.pid
+.pmo.lock
+
+# Review artifacts, submission bundles, and raw working logs
+/sol/
+/GCU3_AI_Harness_全体記録.txt
+

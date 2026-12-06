@@ -1,0 +1,29 @@
+schema_version: '1.0'
+task_id: HRN-20261206-002
+request_version: 1
+assignment_id: ASG-01
+plan_version: 1
+step_id: STEP-01
+run_id: RUN-001
+attempt_index: 1
+target_git_root: 90_common/devenv-ai-harness
+facts:
+  started_at: '2026-12-06T00:10:00Z'
+  finished_at: '2026-12-06T00:15:30Z'
+  exit_code: 0
+  run_status: passed
+  facts_verified: true
+  changed_files: []
+  scope_violation_detected: false
+  check_refs:
+  - check_name: scope_and_lint
+    path: .agents/.tasks/HRN-20261206-002/runs/RUN-001/checks/scope_and_lint.check.json
+    status: pass
+  - check_name: plan_check
+    path: .agents/.tasks/HRN-20261206-002/runs/RUN-001/checks/plan_check.check.json
+    status: pass
+  failure_classification: null
+claims:
+  handoff_present: true
+  handoff_path: .agents/.tasks/HRN-20261206-002/runs/RUN-001/handoff.yml
+  claimed_status: completed

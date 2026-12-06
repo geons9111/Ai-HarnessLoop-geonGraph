@@ -1,0 +1,19 @@
+# 11.5 lessons.yml — Failure Classification & L3 Improvement Traceability Ledger
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+lessons: []
+# Example entry:
+# - lesson_id: "LES-001"
+#   origin_task_id: "HRN-20261206-001"
+#   origin_run_id: "RUN-001"
+#   failure_evidence_ref: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/result.yml"
+#   taxonomy_class: "tool_missing_restore" # Enum FailureClass
+#   summary: "Failure summary and root cause"
+#   improvement_hrn_task_id: "HRN-20261206-099"
+#   previous_verified_version: "1.0.0"
+#   candidate_version: "1.0.1"
+#   applied_version: "1.0.1"
+#   status: "adopted_verified" # open | pending_isolation | held_rejected | rolled_back | adopted_verified
+#   rerun_with_new_run_id: "RUN-002"
+#   rerun_accepted_under_original_criteria: true
+#   recorded_at: "2026-12-06T00:00:00Z"

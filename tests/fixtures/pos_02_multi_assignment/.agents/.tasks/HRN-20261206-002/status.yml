@@ -1,0 +1,66 @@
+schema_version: '1.0'
+task_id: HRN-20261206-002
+request_version: 1
+updated_at: '2026-12-06T00:30:00Z'
+task_status: running
+pause_reason: null
+resume_precondition: null
+pm_lease:
+  lease_id: LEASE-20261206T000000Z-pm01
+  lease_epoch: 1
+  holder_client: antigravity
+  holder_session_id: session-001
+  issued_at: '2026-12-06T00:00:00Z'
+pm_cursors:
+  session-001: 1
+usage:
+  wall_minutes_elapsed: 25
+  runs_total: 3
+  external_calls_used: 0
+assignments:
+- assignment_id: ASG-01
+  status: verifying
+  plan_version: 1
+  runs_used: 1
+  max_runs: 4
+  active_run_id: null
+  latest_run_id: RUN-001
+  no_progress_streak: 0
+- assignment_id: ASG-02
+  status: verifying
+  plan_version: 1
+  runs_used: 2
+  max_runs: 4
+  active_run_id: null
+  latest_run_id: RUN-003
+  no_progress_streak: 0
+current_result_set:
+  request_version: 1
+  result_set_hash: sha256:f8d31d4ee9f54d578b2b7a7f744a4f653a1d29b544f449cdc664edefe5737525
+  required_runs:
+  - assignment_id: ASG-01
+    step_id: STEP-01
+    run_id: RUN-001
+    run_status: passed
+    facts_verified: true
+    result_sha256: sha256:f9e3a0d1339938b9a1937393aa14b9ee07f39c70fc23f2e82bf5ee8903501df8
+  - assignment_id: ASG-02
+    step_id: STEP-01
+    run_id: RUN-002
+    run_status: passed
+    facts_verified: true
+    result_sha256: sha256:3c8ff0737a7bebb7d973ce38f2147c1673c5e9fdd6059ba9ff03232321b2b327
+  - assignment_id: ASG-02
+    step_id: STEP-02
+    run_id: RUN-003
+    run_status: passed
+    facts_verified: true
+    result_sha256: sha256:497c4a4ade94ebe3711afd6935e4017b57e84952ae821862310a0229cd71aaa6
+gate3_latest:
+  evidence_id: GATE3-001
+  request_version: 1
+  result_set_hash: sha256:f8d31d4ee9f54d578b2b7a7f744a4f653a1d29b544f449cdc664edefe5737525
+  overall_status: pass
+  executed_at: '2026-12-06T00:25:00Z'
+processed_command_ids: []
+reserved_attempts: {}

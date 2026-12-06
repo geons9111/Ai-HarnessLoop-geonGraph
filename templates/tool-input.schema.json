@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GCU3 Tool Default Input Schema (No Required Positional Input)",
+  "type": "object",
+  "properties": {
+    "selftest": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "additionalProperties": false
+}

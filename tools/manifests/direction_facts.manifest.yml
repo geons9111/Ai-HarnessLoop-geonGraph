@@ -1,0 +1,55 @@
+schema_version: "1.0"
+tool_id: "direction_facts"
+display_name: "GCU3 Direction & Boundary Checker (5.5)"
+version: "1.0.0"
+index_ref: "90_common/devenv-ai-harness/docs/tool-index.md#direction_facts"
+
+source:
+  origin_kind: "local_internal"
+  url: null
+  license: "internal"
+  vendor_path: "90_common/devenv-ai-harness/scripts/direction_facts.py"
+  sha256: "sha256:1faf33a037b5e22a0c9ab27c65cb799e0b14edc6a3beb86a1ef5a8ef4c06136f"
+
+approval:
+  status: "registered"
+  sandbox_execution_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T09:58:00Z"
+    candidate_id: "CAND-direction_facts-1.0.0"
+    candidate_version: "1.0.0"
+    candidate_sha256: "sha256:1faf33a037b5e22a0c9ab27c65cb799e0b14edc6a3beb86a1ef5a8ef4c06136f"
+    isolation_verified: true
+    isolation_evidence_ref: "90_common/devenv-ai-harness/tests/test_step6_gates_jev_pm.py"
+  operational_registration_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T09:58:00Z"
+    vendor_path: "90_common/devenv-ai-harness/scripts/direction_facts.py"
+    vendor_version: "1.0.0"
+    vendor_sha256: "sha256:1faf33a037b5e22a0c9ab27c65cb799e0b14edc6a3beb86a1ef5a8ef4c06136f"
+    regression_evidence_ref: "90_common/devenv-ai-harness/tests/test_step6_gates_jev_pm.py"
+
+invocation:
+  executable: "python3"
+  args:
+    - "90_common/devenv-ai-harness/scripts/direction_facts.py"
+  target_script_arg_index: 0
+  input_schema_ref: "templates/tool-input.schema.json"
+  output_schema_ref: "templates/check.schema.json"
+  default_input_owner: "gcu3_tool_runner"
+  arg_mapping:
+    selftest:
+      when_true_append_args:
+        - "--selftest"
+      when_false_append_args:
+        - "--operational"
+  permissions:
+    network_access: false
+    filesystem_write: false
+    side_effects: "none"
+  allowed_roles:
+    - "pmo"
+    - "skill_leader"
+    - "member"

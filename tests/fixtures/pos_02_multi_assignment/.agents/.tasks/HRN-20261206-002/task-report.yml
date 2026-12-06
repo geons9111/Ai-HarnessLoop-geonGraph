@@ -1,0 +1,30 @@
+schema_version: '1.0'
+task_id: HRN-20261206-002
+request_version: 1
+result_set_hash: sha256:f8d31d4ee9f54d578b2b7a7f744a4f653a1d29b544f449cdc664edefe5737525
+lease_id: LEASE-20261206T000000Z-pm01
+lease_epoch: 1
+reported_at: '2026-12-06T00:30:00Z'
+final_status: completed
+summary: Multi-assignment completed
+included_runs:
+- assignment_id: ASG-01
+  step_id: STEP-01
+  run_id: RUN-001
+  result_path: .agents/.tasks/HRN-20261206-002/runs/RUN-001/result.yml
+  result_sha256: sha256:f9e3a0d1339938b9a1937393aa14b9ee07f39c70fc23f2e82bf5ee8903501df8
+- assignment_id: ASG-02
+  step_id: STEP-01
+  run_id: RUN-002
+  result_path: .agents/.tasks/HRN-20261206-002/runs/RUN-002/result.yml
+  result_sha256: sha256:3c8ff0737a7bebb7d973ce38f2147c1673c5e9fdd6059ba9ff03232321b2b327
+- assignment_id: ASG-02
+  step_id: STEP-02
+  run_id: RUN-003
+  result_path: .agents/.tasks/HRN-20261206-002/runs/RUN-003/result.yml
+  result_sha256: sha256:497c4a4ade94ebe3711afd6935e4017b57e84952ae821862310a0229cd71aaa6
+gate3_evidence_id: GATE3-001
+gate3_evidence_path: .agents/.tasks/HRN-20261206-002/evidence/gate3-GATE3-001.json
+judgment_path: .agents/.tasks/HRN-20261206-002/judgment.yml
+jev_records: []
+follow_up_hrn_tasks: []

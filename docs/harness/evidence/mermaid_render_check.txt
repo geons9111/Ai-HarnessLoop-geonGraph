@@ -1,0 +1,2 @@
+[1] sec1_overview: parse_and_render=PASS, c6_dotted_label_count=0, svg_bytes=39949, png_bytes=55946
+[2] sec3_sequence: parse_and_render=PASS, c6_dotted_label_count=0, svg_bytes=32814, png_bytes=116221

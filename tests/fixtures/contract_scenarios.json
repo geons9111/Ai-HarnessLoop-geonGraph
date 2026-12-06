@@ -1,0 +1,358 @@
+{
+  "schema_version": "1.0",
+  "description": "Executable cross-file contract fixtures for GCU3 AI Harness 1.0 v4 (1 runnable positive complete fixture set + 6 mandatory negative cases).",
+  "positive_complete_scenario": {
+    "scenario_id": "POS-01-COMPLETE",
+    "expected": "PASS",
+    "fixture_root": "tests/fixtures/pos_01_complete",
+    "task_id": "HRN-20261206-001",
+    "policy_required_checks": ["scope_and_lint"],
+    "files": {
+      "task_request": ".agents/.tasks/HRN-20261206-001/task-request.yml",
+      "task_plan": ".agents/.tasks/HRN-20261206-001/assignments/ASG-01/task-plan.yml",
+      "status": ".agents/.tasks/HRN-20261206-001/status.yml",
+      "complete_command": ".agents/.tasks/HRN-20261206-001/inbox/CMD-20261206T002500Z-pm01-001.yml",
+      "result": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/result.yml",
+      "handoff": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/handoff.yml",
+      "checks": [
+        ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/scope_and_lint.check.json",
+        ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/plan_check.check.json",
+        ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/check_team_harness.check.json"
+      ],
+      "gate3_evidence": ".agents/.tasks/HRN-20261206-001/evidence/gate3-GATE3-001.json",
+      "judgment": ".agents/.tasks/HRN-20261206-001/judgment.yml",
+      "task_report": ".agents/.tasks/HRN-20261206-001/task-report.yml"
+    }
+  },
+  "negative_scenarios": [
+    {
+      "scenario_id": "NEG-01-MISSING-REQUIRED-CHECK",
+      "sol_ref": "SOL-C03",
+      "expected": "REJECT",
+      "expected_reason": "missing_required_check:plan_check",
+      "mutation": "Remove plan_check from check files and gate3 evaluated_checks while keeping task-plan.yml verification.checks unchanged"
+    },
+    {
+      "scenario_id": "NEG-02-LATEST-GATE3-FAIL-SAME-SET",
+      "sol_ref": "SOL-C03",
+      "expected": "REJECT",
+      "expected_reason": "gate3_latest_not_pass",
+      "historical_pass_evidence_ref": "tests/fixtures/pos_01_complete/.agents/.tasks/HRN-20261206-001/evidence/gate3-GATE3-001.json",
+      "latest_fail_gate3_status": {
+        "evidence_id": "GATE3-002",
+        "request_version": 1,
+        "result_set_hash": "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511",
+        "overall_status": "fail",
+        "executed_at": "2026-12-06T00:23:00Z"
+      },
+      "latest_fail_evidence_document": {
+        "schema_version": "1.0",
+        "evidence_id": "GATE3-002",
+        "task_id": "HRN-20261206-001",
+        "request_version": 1,
+        "result_set_hash": "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511",
+        "executed_by": "pmo",
+        "tool_id": "stop_gate",
+        "tool_version": "1.0.0",
+        "executed_at": "2026-12-06T00:23:00Z",
+        "overall_status": "fail",
+        "checks": {
+          "scope": "pass",
+          "jev_gate": "pass",
+          "review_claim": "fail",
+          "lint": "pass"
+        },
+        "evaluated_runs": [
+          {
+            "assignment_id": "ASG-01",
+            "step_id": "STEP-01",
+            "run_id": "RUN-001",
+            "result_sha256": "sha256:d7f9bbd551222e500118f53958af2c80aa5ac8dc6ec9abcad5810177025f03b7"
+          }
+        ],
+        "evaluated_checks": [
+          { "check_name": "scope_and_lint", "assignment_id": "ASG-01", "step_id": "STEP-01", "run_id": "RUN-001", "status": "pass", "path": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/scope_and_lint.check.json" },
+          { "check_name": "plan_check", "assignment_id": "ASG-01", "step_id": "STEP-01", "run_id": "RUN-001", "status": "pass", "path": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/plan_check.check.json" },
+          { "check_name": "check_team_harness", "assignment_id": "ASG-01", "step_id": "STEP-01", "run_id": "RUN-001", "status": "pass", "path": ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/check_team_harness.check.json" }
+        ],
+        "findings": [
+          { "severity": "error", "code": "REVIEW_CLAIM_MISMATCH", "message": "Independent review claim verification failed on same result_set_hash" }
+        ]
+      }
+    },
+    {
+      "scenario_id": "NEG-03-PM-RESERVATION-DISPATCH-REJECTION",
+      "sol_ref": "SOL-C04",
+      "expected": "REJECT",
+      "cases": [
+        {
+          "subcase": "A_handover_stale_lease",
+          "expected_reason": "stale_pm_lease_4field_mismatch_on_reserved_dispatch",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "reserved",
+            "command_id": "CMD-20261206T002800Z-pm01-002",
+            "request_version": 1,
+            "authorized_by_role": "pm",
+            "lease_id": "LEASE-20261206T000000Z-pm01",
+            "lease_epoch": 1,
+            "sender_id": "session-001",
+            "sender_client": "antigravity",
+            "leader_skill": null,
+            "assignment_id": "ASG-01",
+            "plan_version": 1
+          },
+          "current_status": {
+            "request_version": 1,
+            "task_status": "running",
+            "assignment_status": "running",
+            "plan_version": 1,
+            "runs_used": 1,
+            "max_runs": 4,
+            "within_budget": true,
+            "pm_lease": {
+              "lease_id": "LEASE-20261206T003000Z-pm02",
+              "lease_epoch": 2,
+              "holder_client": "github_copilot",
+              "holder_session_id": "session-002"
+            }
+          },
+          "expected_post_state": "cancelled"
+        },
+        {
+          "subcase": "B_valid_lease_but_request_version_revised",
+          "expected_reason": "common_precondition_failed:request_version_mismatch",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "reserved",
+            "command_id": "CMD-20261206T002800Z-pm01-002",
+            "request_version": 1,
+            "authorized_by_role": "pm",
+            "lease_id": "LEASE-20261206T000000Z-pm01",
+            "lease_epoch": 1,
+            "sender_id": "session-001",
+            "sender_client": "antigravity",
+            "leader_skill": null,
+            "assignment_id": "ASG-01",
+            "plan_version": 1
+          },
+          "current_status": {
+            "request_version": 2,
+            "task_status": "running",
+            "assignment_status": "running",
+            "plan_version": 1,
+            "runs_used": 1,
+            "max_runs": 4,
+            "within_budget": true,
+            "pm_lease": {
+              "lease_id": "LEASE-20261206T000000Z-pm01",
+              "lease_epoch": 1,
+              "holder_client": "antigravity",
+              "holder_session_id": "session-001"
+            }
+          },
+          "expected_post_state": "cancelled"
+        },
+        {
+          "subcase": "C_valid_lease_but_task_paused_or_aborted",
+          "expected_reason": "common_precondition_failed:task_status_not_running",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "reserved",
+            "command_id": "CMD-20261206T002800Z-pm01-002",
+            "request_version": 1,
+            "authorized_by_role": "pm",
+            "lease_id": "LEASE-20261206T000000Z-pm01",
+            "lease_epoch": 1,
+            "sender_id": "session-001",
+            "sender_client": "antigravity",
+            "leader_skill": null,
+            "assignment_id": "ASG-01",
+            "plan_version": 1
+          },
+          "current_status": {
+            "request_version": 1,
+            "task_status": "paused_budget",
+            "assignment_status": "running",
+            "plan_version": 1,
+            "runs_used": 1,
+            "max_runs": 4,
+            "within_budget": false,
+            "pm_lease": {
+              "lease_id": "LEASE-20261206T000000Z-pm01",
+              "lease_epoch": 1,
+              "holder_client": "antigravity",
+              "holder_session_id": "session-001"
+            }
+          },
+          "expected_post_state": "cancelled"
+        }
+      ]
+    },
+    {
+      "scenario_id": "NEG-04-RESTART-RECOVERY-BOUNDARIES",
+      "sol_ref": "SOL-C04",
+      "expected": "RECOVER_BY_STATE_WITHOUT_DUPLICATE_LAUNCH",
+      "cases": [
+        {
+          "subcase": "A_before_commit_crash",
+          "command_id": "CMD-20261206T004000Z-pm02-001",
+          "in_processed_command_ids": false,
+          "expected_action": "reprocess_under_3point_auth_and_common_preconditions"
+        },
+        {
+          "subcase": "B1_after_reserved_commit_restart_valid",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "reserved",
+            "command_id": "CMD-20261206T002800Z-pm01-002",
+            "request_version": 1,
+            "authorized_by_role": "pm",
+            "lease_id": "LEASE-20261206T000000Z-pm01",
+            "lease_epoch": 1,
+            "sender_id": "session-001",
+            "sender_client": "antigravity",
+            "assignment_id": "ASG-01",
+            "plan_version": 1
+          },
+          "current_status": {
+            "request_version": 1,
+            "task_status": "running",
+            "assignment_status": "running",
+            "plan_version": 1,
+            "runs_used": 1,
+            "max_runs": 4,
+            "within_budget": true,
+            "pm_lease": {
+              "lease_id": "LEASE-20261206T000000Z-pm01",
+              "lease_epoch": 1,
+              "holder_client": "antigravity",
+              "holder_session_id": "session-001"
+            }
+          },
+          "expected_post_state": "dispatched",
+          "expected_action": "dispatch_once_after_recheck_pass"
+        },
+        {
+          "subcase": "B2_after_reserved_commit_restart_invalid",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "reserved",
+            "command_id": "CMD-20261206T002800Z-pm01-002",
+            "request_version": 1,
+            "authorized_by_role": "pm",
+            "lease_id": "LEASE-20261206T000000Z-pm01",
+            "lease_epoch": 1,
+            "sender_id": "session-001",
+            "sender_client": "antigravity",
+            "assignment_id": "ASG-01",
+            "plan_version": 1
+          },
+          "current_status": {
+            "request_version": 1,
+            "task_status": "aborted",
+            "assignment_status": "aborted",
+            "plan_version": 1,
+            "runs_used": 1,
+            "max_runs": 4,
+            "within_budget": true,
+            "pm_lease": {
+              "lease_id": "LEASE-20261206T000000Z-pm01",
+              "lease_epoch": 1,
+              "holder_client": "antigravity",
+              "holder_session_id": "session-001"
+            }
+          },
+          "expected_post_state": "cancelled",
+          "expected_action": "cancel_without_launching"
+        },
+        {
+          "subcase": "C_after_dispatched_before_spawn_crash",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "dispatched",
+            "run_token": "HRN-20261206-001:RUN-002",
+            "worker_ref": null
+          },
+          "observed_runner_pid_present": false,
+          "observed_live_process_with_run_token": false,
+          "observed_result_yml_present": false,
+          "expected_action": "forbid_auto_relaunch_same_run_id_and_emit_unobservable_failure_result"
+        },
+        {
+          "subcase": "D_after_spawn_before_worker_ref_save_crash",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "dispatched",
+            "run_token": "HRN-20261206-001:RUN-002",
+            "worker_ref": null
+          },
+          "observed_runner_pid_present": true,
+          "observed_live_process_with_run_token": true,
+          "observed_discovered_worker_ref": "vm-copilot-cli:pid-2002",
+          "expected_action": "forbid_duplicate_launch_backfill_worker_ref_and_attach_observer"
+        },
+        {
+          "subcase": "E_after_dispatch_with_worker_ref",
+          "reservation": {
+            "key": "ASG-01:STEP-01:1:2",
+            "run_id": "RUN-002",
+            "state": "dispatched",
+            "run_token": "HRN-20261206-001:RUN-002",
+            "worker_ref": "vm-copilot-cli:pid-2002"
+          },
+          "expected_action": "forbid_duplicate_launch_and_attach_observer"
+        }
+      ]
+    },
+    {
+      "scenario_id": "NEG-05-INVALID-TOOL-OUTPUT",
+      "sol_ref": "SOL-C06",
+      "expected": "REJECT",
+      "expected_reason": "post_execution_output_schema_validation_failed",
+      "invalid_check_output": {
+        "schema_version": "1.0",
+        "check_id": "CHK-BAD-001",
+        "check_name": "check_team_harness",
+        "tool_id": "check_team_harness",
+        "tool_version": "1.0.0",
+        "task_id": "HRN-20261206-001",
+        "request_version": 1,
+        "assignment_id": "ASG-01",
+        "step_id": "STEP-01",
+        "run_id": "RUN-001",
+        "target_git_root": "90_common/devenv-ai-harness",
+        "executed_at": "2026-12-06T00:15:00Z",
+        "status": "ok",
+        "required": true,
+        "summary": "invalid enum status and missing metrics/findings"
+      }
+    },
+    {
+      "scenario_id": "NEG-06-TOOL-APPROVAL-PATH-OR-VERSION-MISMATCH",
+      "sol_ref": "SOL-C06",
+      "expected": "REJECT",
+      "cases": [
+        {
+          "subcase": "A_vendor_path_mismatch",
+          "approved_vendor_path": "90_common/devenv-ai-harness/scripts/check_team_harness.py",
+          "invoked_script_path": "90_common/devenv-ai-harness/scripts/unapproved_copy.py",
+          "expected_reason": "pre_launch_vendor_path_mismatch"
+        },
+        {
+          "subcase": "B_vendor_version_mismatch",
+          "approved_vendor_version": "1.0.0",
+          "requested_version_pin": "1.0.1",
+          "expected_reason": "pre_launch_vendor_version_mismatch"
+        }
+      ]
+    }
+  ]
+}

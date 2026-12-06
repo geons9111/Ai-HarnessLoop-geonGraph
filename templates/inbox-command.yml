@@ -1,0 +1,25 @@
+# 1.8 inbox/<command_id>.yml（1ファイル1作成者・追記専用・単一消費主体: PMO）
+# 既存ファイルの上書き禁止。PM 命令は (a) 受理時、(b) .pmo.lock 内の単一原子コミット直前、
+# および (c) 予約済み run（state: reserved）の実起動直前の3点で lease/セッション照合される（SOL-C04）。
+# sender_role × action の許可マトリクスおよび action 別必須参照は README.md §5.2 を正本とする。
+schema_version: "1.0"
+command_id: "CMD-20261206T002500Z-pm01-001"
+task_id: "HRN-20261206-001"
+created_at: "2026-12-06T00:25:00Z"
+
+# 発信主体（1ファイル1作成者・信頼された呼出経路が記録、SOL-C04）
+sender_role: "pm" # Enum SenderRole: pm | skill_leader | runner
+sender_id: "session-001" # PM 発信時は status.pm_lease.holder_session_id と一致必須
+sender_client: "antigravity" # PM 発信時は必須（Enum PmClient）。非 PM 時は null
+
+# PM 発信時は必須（非 PM 発信時は null）
+lease_id: "LEASE-20261206T000000Z-pm01"
+lease_epoch: 1
+
+# 操作種別とペイロード参照
+action: "request_complete" # Enum InboxAction: submit_request | submit_plan | run_step | approve_rerun | execute_gate3 | request_complete | pause_task | resume_task | abort_task | handover
+request_version: 1
+target_assignment_id: null
+target_step_id: null
+expected_result_set_hash: "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511"
+payload_ref: ".agents/.tasks/HRN-20261206-001/judgment.yml"

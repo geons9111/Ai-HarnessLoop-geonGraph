@@ -1,0 +1,44 @@
+# 1.2 task-plan.yml（割当単位・単一 writer: 担当 Skill Leader）
+# plan_template.py は骨格のみ生成し、内容決定は Skill Leader が行う。
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+assignment_id: "ASG-01"
+plan_version: 1
+leader_skill: "design-leader"
+created_at: "2026-12-06T00:05:00Z"
+updated_at: "2026-12-06T00:05:00Z"
+
+# 絶対規則参照（改変禁止・版固定）
+rule_refs:
+  harness_readme_commit: "UNSET_COMMIT_SHA"
+  requirements_version: "v3.1"
+
+# L1 割当カウンタ上限（要求範囲を超えないこと）
+limits:
+  max_runs: 4 # 初回1回＋改善再試行最大3回
+  max_wall_minutes: 60
+
+# 専門計画の Step 定義（判定専用モデル Jev/Decision/MAI Code 2 の流用は plan_check.py で拒否）
+steps:
+  - step_id: "STEP-01"
+    title: "Step の作業名"
+    required: true
+    member_agent: "implementer" # Enum MemberAgent: implementer | tester | reviewer
+    model: "gpt-5" # 判定専用モデルは指定禁止
+    depends_on: []
+    requires_tools:
+      - tool_id: "check_team_harness"
+        version_pin: "1.0.0"
+    write_scope:
+      - "90_common/devenv-ai-harness/docs/**"
+    timeout_minutes: 20
+    verification:
+      # 必須検査集合 = 関門2ポリシー必須検査（scope_and_lint）∪ 本 checks 配列（SOL-C03）
+      checks:
+        - "plan_check"
+        - "check_team_harness"
+      acceptance_criteria:
+        - "対象契約のスキーマ検証が PASS すること"
+    expected_artifacts:
+      - "90_common/devenv-ai-harness/docs/example.md"

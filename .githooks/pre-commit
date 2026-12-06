@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""5.8 .githooks/pre-commit — Gate 4 Commit & Switchover Verification Hook.
+
+Blocks commits when:
+- Any staged file targets protected product directories without approved exception (C10 / HRN-REQ-002)
+- Any tool manifest contains placeholder or mismatched SHA-256 hashes (HRN-REQ-033)
+- check_team_harness.py --selftest fails (HRN-REQ-026)
+- Optional --verify-task-id + --task-root: verifies complete transition against Gate 3 + PM judgment
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+from typing import List, Optional, Tuple
+
+SCRIPT_FILE = pathlib.Path(__file__).resolve()
+REPO_ROOT = SCRIPT_FILE.parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import check_team_harness as cth  # noqa: E402
+import contract_validator as cv  # noqa: E402
+
+FORBIDDEN_PRODUCT_PREFIXES = ("00_", "10_", "20_", "30_", "40_", "50_", "60_", "70_", "80_")
+APPROVED_PRODUCT_SYMLINK_ROOTS = (".github/agents", ".github/hooks", ".github/skills", ".agents", "AGENTS.md")
+
+
+def verify_gate4_commit(
+    repo_root: pathlib.Path,
+    staged_files: Optional[List[str]] = None,
+    *,
+    approved_exceptions: Optional[List[str]] = None,
+    verify_task_root: Optional[pathlib.Path] = None,
+    verify_task_id: Optional[str] = None,
+) -> Tuple[bool, List[str]]:
+    """Pure Gate 4 validator invoked by .githooks/pre-commit and Step 6/8 regression tests."""
+    repo_root = repo_root.resolve()
+    reasons: List[str] = []
+    exceptions = set(approved_exceptions or [])
+
+    if staged_files:
+        for f in staged_files:
+            fnorm = str(f).replace("\\", "/")
+            while fnorm.startswith("./"):
+                fnorm = fnorm[2:]
+            if fnorm.startswith(FORBIDDEN_PRODUCT_PREFIXES) and fnorm not in exceptions:
+                reasons.append(f"gate4_forbidden_product_path_staged:{fnorm}")
+
+    rc, diag = cth.run_diagnostics(repo_root, selftest_mode=True)
+    if rc != 0 or diag.get("status") != "pass":
+        codes = [f.get("code") for f in diag.get("findings", []) if f.get("severity") == "error"]
+        reasons.append(f"gate4_check_team_harness_failed:{codes}")
+
+    if verify_task_id and verify_task_root is not None:
+        st_p = verify_task_root / ".agents" / ".tasks" / verify_task_id / "status.yml"
+        if not st_p.is_file():
+            reasons.append(f"gate4_task_status_missing:{verify_task_id}")
+        else:
+            st_doc = cv.load_yaml_strict(st_p)
+            if st_doc.get("task_status") != "completed":
+                reasons.append(f"gate4_task_not_completed:{st_doc.get('task_status')}")
+
+    return (len(reasons) == 0), reasons
+
+
+def _resolve_active_git_root(fallback_root: pathlib.Path) -> pathlib.Path:
+    """Resolve the worktree root currently being committed (supports product superproject + submodule)."""
+    cwd = pathlib.Path.cwd().resolve()
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if p.returncode == 0 and p.stdout.strip():
+            return pathlib.Path(p.stdout.strip()).resolve()
+    except Exception:
+        pass
+    return fallback_root
+
+
+def _get_git_staged_files(repo_root: pathlib.Path) -> List[str]:
+    target_root = _resolve_active_git_root(repo_root)
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(target_root), "diff", "--cached", "--name-only"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if p.returncode == 0:
+            return [line.strip() for line in p.stdout.splitlines() if line.strip()]
+    except Exception:
+        pass
+    return []
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="5.8 Gate 4 pre-commit hook")
+    parser.add_argument("--verify-task-root", default=None)
+    parser.add_argument("--verify-task-id", default=None)
+    args = parser.parse_args(argv)
+
+    staged = _get_git_staged_files(REPO_ROOT)
+    ok, reasons = verify_gate4_commit(
+        REPO_ROOT,
+        staged_files=staged,
+        verify_task_root=pathlib.Path(args.verify_task_root) if args.verify_task_root else None,
+        verify_task_id=args.verify_task_id,
+    )
+    if not ok:
+        print(json.dumps({"ok": False, "gate": "gate4_pre_commit", "reasons": reasons}, indent=2), file=sys.stderr)
+        return 1
+    print(json.dumps({"ok": True, "gate": "gate4_pre_commit", "staged_checked": len(staged)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

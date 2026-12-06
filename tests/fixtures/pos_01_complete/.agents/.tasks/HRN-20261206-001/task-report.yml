@@ -1,0 +1,43 @@
+# 1.4 task-report.yml（作業全体の最終報告・単一 writer: 有効 lease PM）
+# 個別実行の result.yml を置き換えない。同一要求版・現在必須結果セットに紐付ける。
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+result_set_hash: "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511"
+lease_id: "LEASE-20261206T000000Z-pm01"
+lease_epoch: 1
+reported_at: "2026-12-06T00:30:00Z"
+
+final_status: "completed" # completed | aborted
+summary: "作業全体の最終結果要約"
+
+# 採用した必須結果セットの参照一覧
+included_runs:
+  - assignment_id: "ASG-01"
+    step_id: "STEP-01"
+    run_id: "RUN-001"
+    result_path: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/result.yml"
+    result_sha256: "sha256:d7f9bbd551222e500118f53958af2c80aa5ac8dc6ec9abcad5810177025f03b7"
+
+# 関門3 審査証跡および PM 完了判断への参照
+gate3_evidence_id: "GATE3-001"
+gate3_evidence_path: ".agents/.tasks/HRN-20261206-001/evidence/gate3-GATE3-001.json"
+judgment_path: ".agents/.tasks/HRN-20261206-001/judgment.yml"
+
+# JEV 判定記録参照（vote_agreement は jev.yml と同一のオブジェクト型を再利用、SOL-C07）
+jev_records: []
+# 例:
+# - trial_id: "TRIAL-01"
+#   question_type: "result_classification"
+#   options: ["accept", "retry", "escalate"]
+#   selected: "accept"
+#   method: "ensemble"
+#   calibrated: false
+#   probability: null
+#   vote_agreement:
+#     matched_votes: 3
+#     total_votes: 3
+#     agreement_ratio: 1.0
+#   record_path: ".agents/.tasks/HRN-20261206-001/runs/RUN-001/jev/TRIAL-01.jev.yml"
+
+follow_up_hrn_tasks: [] # L3 Harness 改善へ切り出した別 HRN 作業 ID（あれば）

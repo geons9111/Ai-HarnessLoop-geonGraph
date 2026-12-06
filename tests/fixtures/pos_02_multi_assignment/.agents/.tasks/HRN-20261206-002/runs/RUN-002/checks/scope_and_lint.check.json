@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "check_id": "CHK-RUN-002-scope_and_lint",
+  "check_name": "scope_and_lint",
+  "tool_id": "scope_and_lint",
+  "tool_version": "1.0.0",
+  "task_id": "HRN-20261206-002",
+  "request_version": 1,
+  "assignment_id": "ASG-02",
+  "step_id": "STEP-01",
+  "run_id": "RUN-002",
+  "target_git_root": "90_common/devenv-ai-harness",
+  "executed_at": "2026-12-06T00:15:00Z",
+  "status": "pass",
+  "required": true,
+  "summary": "scope_and_lint passed",
+  "metrics": {
+    "duration_ms": 10,
+    "checked_files": 1,
+    "errors": 0,
+    "warnings": 0
+  },
+  "findings": []
+}

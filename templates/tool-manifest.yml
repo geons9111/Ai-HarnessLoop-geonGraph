@@ -1,0 +1,64 @@
+# 1.9 tool-manifest.yml（MCP 代替 Tool Catalog・スキル/ハーネス索引の機械可読部）
+# 2段階承認（隔離試験実行承認／運用登録承認）の各対象版・ハッシュ紐付け、
+# executable/args 分離、実行スクリプトと vendor_path の結合、実 JSON Schema 参照を規定する（SOL-C06）。
+# 注：実登録時は source.sha256 / candidate_sha256 / vendor_sha256 に実体ファイルの SHA-256 を記録し、
+#     プレースホルダ（全0・全1等の反復ダミー値）は運用登録検証器で拒否する（本テンプレートは構文・参照結合用の例示値）。
+schema_version: "1.0"
+tool_id: "check_team_harness"
+display_name: "GCU3 Harness Diagnostics"
+version: "1.0.0"
+index_ref: "90_common/devenv-ai-harness/docs/tool-index.md#check_team_harness"
+
+# 出典・ライセンス・最終 vendor 固定ハッシュ
+source:
+  origin_kind: "local_internal" # Enum ToolOriginKind: local_internal | web_acquired
+  url: null
+  license: "internal"
+  vendor_path: "90_common/devenv-ai-harness/scripts/check_team_harness.py"
+  sha256: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+# 2段階承認状態（sandbox_approved のみでは gcu3 tool run による運用実行不可、SOL-C06）
+approval:
+  status: "registered" # Enum ToolApprovalStatus: discovered | sandbox_approved | sandbox_failed | registered | rejected | revoked
+  sandbox_execution_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T00:00:00Z"
+    candidate_id: "CAND-check_team_harness-1.0.0"
+    candidate_version: "1.0.0"
+    candidate_sha256: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    isolation_verified: true # 製品コード・資格情報非提供、NW・書込み制限
+    isolation_evidence_ref: "90_common/devenv-ai-harness/tests/fixtures/check_team_harness.sandbox.json"
+  operational_registration_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T00:00:00Z"
+    vendor_path: "90_common/devenv-ai-harness/scripts/check_team_harness.py"
+    vendor_version: "1.0.0"
+    vendor_sha256: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    regression_evidence_ref: "90_common/devenv-ai-harness/tests/fixtures/check_team_harness.selftest.json"
+
+# gcu3 tool list / describe / run 用の実行契約
+# 実行前検証：realpath(args[target_script_arg_index]) == realpath(source.vendor_path)
+#             かつ sha256(実ファイル) == source.sha256 == operational_registration_approval.vendor_sha256
+invocation:
+  executable: "python3"
+  args:
+    - "90_common/devenv-ai-harness/scripts/check_team_harness.py"
+  target_script_arg_index: 0 # 実行対象スクリプトを指す args 配列インデックス（executable 本体が vendor 実体の場合は null）
+  input_schema_ref: "templates/tool-input.schema.json"
+  output_schema_ref: "templates/check.schema.json" # 実 JSON Schema（check.json 例示ではない）
+  default_input_owner: "gcu3_tool_runner" # input_schema_ref の default を適用する主体
+  arg_mapping:
+    selftest:
+      when_true_append_args:
+        - "--selftest"
+      when_false_append_args: []
+  permissions:
+    network_access: false
+    filesystem_write: false
+    side_effects: "none" # Enum ToolSideEffects: none | local_read_only | scoped_write
+  allowed_roles:
+    - "pmo"
+    - "skill_leader"
+    - "member"

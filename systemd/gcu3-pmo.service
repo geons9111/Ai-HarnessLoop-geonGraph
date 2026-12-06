@@ -1,0 +1,15 @@
+[Unit]
+Description=GCU3 AI Harness PMO Daemon (2.6)
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/devenv-yoctoproject-platform/90_common/devenv-ai-harness
+ExecStart=/usr/bin/env python3 scripts/pmo.py daemon --repo-root %h/devenv-yoctoproject-platform/90_common/devenv-ai-harness --poll-interval 2.0
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

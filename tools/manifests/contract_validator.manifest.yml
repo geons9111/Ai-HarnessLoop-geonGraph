@@ -1,0 +1,55 @@
+schema_version: "1.0"
+tool_id: "contract_validator"
+display_name: "GCU3 Contract & Fixture Validator"
+version: "1.0.0"
+index_ref: "90_common/devenv-ai-harness/docs/tool-index.md#contract_validator"
+
+source:
+  origin_kind: "local_internal"
+  url: null
+  license: "internal"
+  vendor_path: "90_common/devenv-ai-harness/scripts/contract_validator.py"
+  sha256: "sha256:5c4cc825260b5ec60181230e79cd132bf1a59f2c92db97b241533d6f939b7fb7"
+
+approval:
+  status: "registered"
+  sandbox_execution_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T04:38:00Z"
+    candidate_id: "CAND-contract_validator-1.0.0"
+    candidate_version: "1.0.0"
+    candidate_sha256: "sha256:5c4cc825260b5ec60181230e79cd132bf1a59f2c92db97b241533d6f939b7fb7"
+    isolation_verified: true
+    isolation_evidence_ref: "90_common/devenv-ai-harness/tests/test_step3_contracts_and_tools.py"
+  operational_registration_approval:
+    approved: true
+    approved_by: "pm"
+    approved_at: "2026-12-06T04:38:00Z"
+    vendor_path: "90_common/devenv-ai-harness/scripts/contract_validator.py"
+    vendor_version: "1.0.0"
+    vendor_sha256: "sha256:5c4cc825260b5ec60181230e79cd132bf1a59f2c92db97b241533d6f939b7fb7"
+    regression_evidence_ref: "90_common/devenv-ai-harness/tests/test_step3_contracts_and_tools.py"
+
+invocation:
+  executable: "python3"
+  args:
+    - "90_common/devenv-ai-harness/scripts/contract_validator.py"
+  target_script_arg_index: 0
+  input_schema_ref: "templates/tool-input.schema.json"
+  output_schema_ref: "templates/check.schema.json"
+  default_input_owner: "gcu3_tool_runner"
+  arg_mapping:
+    selftest:
+      when_true_append_args:
+        - "--selftest"
+      when_false_append_args:
+        - "--operational"
+  permissions:
+    network_access: false
+    filesystem_write: false
+    side_effects: "none"
+  allowed_roles:
+    - "pmo"
+    - "skill_leader"
+    - "member"

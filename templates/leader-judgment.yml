@@ -1,0 +1,25 @@
+# 1.6 leader-judgment.yml（割当内判断・単一 writer: 担当 Skill Leader）
+# PM の全体・完了判断（judgment.yml）とはファイル単位で分離する（SOL-04）。
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+assignment_id: "ASG-01"
+plan_version: 1
+leader_skill: "design-leader"
+decided_at: "2026-12-06T00:16:00Z"
+
+decision: "accept_assignment" # accept_assignment | retry_plan | escalate_to_pm
+evaluated_run_ids:
+  - "RUN-001"
+attempt_count_used: 1 # 割当単位カウンタ（最大4：初回1＋再試行3）
+evidence_refs:
+  - ".agents/.tasks/HRN-20261206-001/runs/RUN-001/result.yml"
+  - ".agents/.tasks/HRN-20261206-001/runs/RUN-001/checks/scope_and_lint.check.json"
+jev_refs: []
+rationale: "受入条件および検査結果の事実に基づく判断理由"
+
+# escalate_to_pm 時は reason_code・impact・recommended_action の3項目が必須（非エスカレーション時は null）
+escalation:
+  reason_code: null # Enum EscalationReason: null | max_runs_reached | budget_exceeded | scope_expansion_needed | cross_skill_impact | out_of_authority | unresolvable
+  impact: null
+  recommended_action: null

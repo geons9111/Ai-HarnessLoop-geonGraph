@@ -1,0 +1,34 @@
+schema_version: "1.0"
+policy_name: "GCU3 Judgment Hierarchy Policy (6.3 / C8)"
+tiers:
+  - order: 1
+    method: "jev"
+    model_name: "Jev"
+    provider: "TypeSafe AI official endpoint"
+    company_approved: false # Enabled ONLY after company approval
+    configured: false
+    min_top1_confidence: 0.70
+    min_margin_top2: 0.15
+  - order: 2
+    method: "decision"
+    model_name: "Microsoft-Decision-1.1"
+    provider: "Azure AI Foundry"
+    company_approved: false # Enabled ONLY after company approval
+    configured: false
+    min_top1_confidence: 0.70
+    min_margin_top2: 0.15
+  - order: 3
+    method: "ensemble"
+    model_name: "MAI-Code-2"
+    provider: "VM GitHub Copilot CLI (3 votes identical input)"
+    company_approved: true # Available on VM CLI when MAI Code 2 is reachable
+    configured: true
+    votes_required: 3
+    unanimous_required: true
+egress_policy:
+  require_egress_guard: true
+  fail_closed_on_guard_error: true
+  forbid_pm_free_text: true
+limits:
+  pm_alternative_trials_max: 3
+  min_trials_for_pm_decision: 1

@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "description": "4.2 Antigravity PM Hook Configuration (Auxiliary Guard Layer). Primary confinement remains Hook-independent in boundary_runner.py / delegate-copilot.sh.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "command": "python3 hooks/antigravity_hook_adapter.py",
+        "timeout_ms": 5000,
+        "fail_closed": true
+      }
+    ]
+  }
+}

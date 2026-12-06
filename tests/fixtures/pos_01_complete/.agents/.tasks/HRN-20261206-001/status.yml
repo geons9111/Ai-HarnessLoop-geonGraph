@@ -1,0 +1,88 @@
+# 1.8 status.yml（PMO 集約状態正本・単一 writer: PMO のみ）
+# .pmo.lock 内で 状態・再実行無効化・processed_command_ids・reserved_attempts を単一原子コミット
+# （tmp書込み + fsync + rename + dir fsync）で永続化する（SOL-C04）。
+schema_version: "1.0"
+task_id: "HRN-20261206-001"
+request_version: 1
+updated_at: "2026-12-06T00:25:00Z"
+
+# L2 作業状態（completed は §6.2 の全6条件を満たしたときのみ PMO が遷移）
+task_status: "running" # Enum TaskStatus: draft | queued | running | waiting_human | paused_budget | paused_improvement | aborted | completed
+pause_reason: null
+resume_precondition: null
+
+# 単一有効 PM lease（handover ごとに lease_epoch を +1 し旧セッションを即時無効化、SOL-C04）
+pm_lease:
+  lease_id: "LEASE-20261206T000000Z-pm01"
+  lease_epoch: 1
+  holder_client: "antigravity" # Enum PmClient: antigravity | github_copilot
+  holder_session_id: "session-001"
+  issued_at: "2026-12-06T00:00:00Z"
+
+# PM セッション別の events.jsonl 確認位置（切断中も未確認イベントを保持）
+pm_cursors:
+  session-001: 2
+
+# 予算・時間消費の観測値
+usage:
+  wall_minutes_elapsed: 15
+  runs_total: 1
+  external_calls_used: 0
+
+# 割当単位の現在状態・L1 カウンタ（初回1＋再試行最大3＝計最大4 run_id）
+assignments:
+  - assignment_id: "ASG-01"
+    status: "verifying" # Enum AssignmentStatus: assigned | planning | running | verifying | escalated | completed | aborted
+    plan_version: 1
+    runs_used: 1
+    max_runs: 4
+    active_run_id: null
+    latest_run_id: "RUN-001"
+    no_progress_streak: 0 # board_watch 監視窓単位（L1 カウンタとは独立）
+
+# 現在の必須結果セット（SOL-C01・SOL-C03）
+# 必須 Step の再実行承認時は同一原子コミット内で run_status: pending_rerun, facts_verified: false,
+# result_sha256: null, result_set_hash: null へ切り替える（旧成功 run へのロールバック完了禁止）。
+current_result_set:
+  request_version: 1
+  result_set_hash: "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511"
+  required_runs:
+    - assignment_id: "ASG-01"
+      step_id: "STEP-01"
+      run_id: "RUN-001"
+      run_status: "passed" # Enum RequiredRunState: queued | running | pending_rerun | passed | failed | timed_out | aborted | boundary_rejected | unobservable
+      facts_verified: true
+      result_sha256: "sha256:d7f9bbd551222e500118f53958af2c80aa5ac8dc6ec9abcad5810177025f03b7"
+
+# 最新の関門3 審査証跡（§6.2 条件3では必ずこの gate3_latest のみを参照する、SOL-C03）
+gate3_latest:
+  evidence_id: "GATE3-001"
+  request_version: 1
+  result_set_hash: "sha256:3df89cc8f352cd73aaf8514c25e1e1d513b73b3c197c8bea7bdbf36280120511"
+  overall_status: "pass" # Enum Gate3Status: pass | fail | error（未実行時は null）
+  executed_at: "2026-12-06T00:22:00Z"
+
+# 二重起動防止・起動境界復旧用の永続べき等記録（status.yml と単一原子コミット、SOL-C04）
+# authorized_by_role="pm" 時は lease 4項目（lease_id/lease_epoch/sender_id/sender_client）を保持し3時点照合、
+# authorized_by_role="skill_leader" 時は lease 4項目を null とし leader_skill/assignment_id/plan_version/request_version を照合する。
+processed_command_ids:
+  - "CMD-20261206T000000Z-pm01-000"
+  - "CMD-20261206T000950Z-ldr01-001"
+reserved_attempts:
+  "ASG-01:STEP-01:1:1":
+    run_id: "RUN-001"
+    state: "finished" # Enum AttemptReservationState: reserved | dispatched | finished | cancelled
+    command_id: "CMD-20261206T000950Z-ldr01-001"
+    request_version: 1
+    authorized_by_role: "skill_leader" # Enum ReservationAuthorizer: pm | skill_leader
+    lease_id: null
+    lease_epoch: null
+    sender_id: null
+    sender_client: null
+    leader_skill: "design-leader"
+    assignment_id: "ASG-01"
+    plan_version: 1
+    run_token: "HRN-20261206-001:RUN-001"
+    reserved_at: "2026-12-06T00:09:55Z"
+    dispatched_at: "2026-12-06T00:10:00Z"
+    worker_ref: "vm-copilot-cli:pid-1001"

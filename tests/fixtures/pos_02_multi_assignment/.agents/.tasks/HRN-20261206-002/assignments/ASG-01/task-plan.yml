@@ -1,0 +1,19 @@
+schema_version: '1.0'
+task_id: HRN-20261206-002
+request_version: 1
+assignment_id: ASG-01
+plan_version: 1
+leader_skill: design-leader
+limits:
+  max_runs: 4
+  max_wall_minutes: 60
+steps:
+- step_id: STEP-01
+  title: Design step
+  required: true
+  member_agent: implementer
+  model: gpt-5
+  depends_on: []
+  verification:
+    checks:
+    - plan_check

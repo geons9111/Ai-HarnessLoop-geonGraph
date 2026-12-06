@@ -1,0 +1,105 @@
+{
+  "schema_version": "1.0",
+  "description": "Step 4 local JEV contract verification fixtures (TC-HRN-023-P1). Not external live JEV endpoints (deferred to Step 6).",
+  "fixtures": {
+    "normal_ok": {
+      "schema_version": "1.0",
+      "trial_id": "TRIAL-01",
+      "question_type": "result_classification",
+      "candidate_values": ["accept", "retry", "escalate"],
+      "fact_input_refs": [".agents/.tasks/HRN-20261206-101/runs/RUN-001/checks/scope_and_lint.check.json"],
+      "pm_free_text_included": false,
+      "egress_check": {
+        "checked_at": "2026-12-06T01:00:00Z",
+        "status": "pass",
+        "blocked": false
+      },
+      "route_diagnostics": {
+        "jev": "ok",
+        "decision": "prohibited_unapproved",
+        "ensemble": "prohibited_unconfigured"
+      },
+      "method": "jev",
+      "model_name": "Jev",
+      "model_version": "fixture-1.0",
+      "route_status": "ok",
+      "calibrated": true,
+      "calibration_evidence_ref": "tests/fixtures/jev_step4_contract_fixtures.json#normal_ok",
+      "probability": {
+        "top1_confidence": 0.88,
+        "margin_top2": 0.42
+      },
+      "vote_agreement": null,
+      "selected_value": "accept",
+      "top_candidate_hint": null,
+      "threshold_met": true,
+      "model_judgment_held": false,
+      "external_calls_made": 0
+    },
+    "below_threshold": {
+      "schema_version": "1.0",
+      "trial_id": "TRIAL-02",
+      "question_type": "result_classification",
+      "candidate_values": ["accept", "retry", "escalate"],
+      "fact_input_refs": [".agents/.tasks/HRN-20261206-101/runs/RUN-001/checks/scope_and_lint.check.json"],
+      "pm_free_text_included": false,
+      "egress_check": {
+        "checked_at": "2026-12-06T01:05:00Z",
+        "status": "pass",
+        "blocked": false
+      },
+      "route_diagnostics": {
+        "jev": "ok",
+        "decision": "prohibited_unapproved",
+        "ensemble": "prohibited_unconfigured"
+      },
+      "method": "jev",
+      "model_name": "Jev",
+      "model_version": "fixture-1.0",
+      "route_status": "below_threshold",
+      "calibrated": "unverified",
+      "calibration_evidence_ref": null,
+      "probability": {
+        "top1_confidence": 0.62,
+        "margin_top2": 0.08
+      },
+      "vote_agreement": null,
+      "selected_value": null,
+      "top_candidate_hint": "retry",
+      "threshold_met": false,
+      "model_judgment_held": false,
+      "external_calls_made": 0
+    },
+    "blocked_egress": {
+      "schema_version": "1.0",
+      "trial_id": "TRIAL-03",
+      "question_type": "result_classification",
+      "candidate_values": ["accept", "retry", "escalate"],
+      "fact_input_refs": [".agents/.tasks/HRN-20261206-101/runs/RUN-001/checks/scope_and_lint.check.json"],
+      "pm_free_text_included": false,
+      "egress_check": {
+        "checked_at": "2026-12-06T01:10:00Z",
+        "status": "blocked_sensitive",
+        "blocked": true
+      },
+      "route_diagnostics": {
+        "jev": "prohibited_unapproved",
+        "decision": "prohibited_unapproved",
+        "ensemble": "prohibited_unapproved"
+      },
+      "method": "none",
+      "model_name": "none",
+      "model_version": "none",
+      "route_status": "blocked_egress",
+      "calibrated": false,
+      "calibration_evidence_ref": null,
+      "probability": null,
+      "vote_agreement": null,
+      "selected_value": null,
+      "top_candidate_hint": null,
+      "threshold_met": false,
+      "model_judgment_held": true,
+      "external_calls_made": 0
+    }
+  }
+}
