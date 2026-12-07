@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import stat
@@ -29,12 +30,15 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import adapter_loader as al  # noqa: E402
 import contract_validator as cv  # noqa: E402
+import doc_lint_check as dlc  # noqa: E402
 
 HARNESS_PREFIX = "90_common/devenv-ai-harness/"
 PROTECTED_TASK_REL_PREFIXES = (
     ".agents/.tasks/",
 )
+_POLICY_ADAPTER_REL_RE = re.compile(r"^adapters/[^/]+/adapter\.yml$")
 
 
 def _utc_now() -> str:
@@ -145,16 +149,23 @@ def _scope_within_outer(inner_pat: str, outer_patterns: List[str]) -> bool:
 
 
 def _find_escaping_symlinks(root: pathlib.Path, *, target_scope_patterns: Optional[List[str]] = None) -> List[str]:
-    """Scan root recursively using followlinks=False for any symlink escaping root or scope."""
+    """Scan root recursively using followlinks=False for any symlink/reparse point escaping root or scope."""
     root_res = pathlib.Path(os.path.realpath(root))
     escapes: List[str] = []
     if not root.exists():
         return escapes
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dp = pathlib.Path(dirpath)
-        for name in list(dirnames) + list(filenames):
-            entry = dp / name
-            if entry.is_symlink():
+        keep_dirs: List[str] = []
+        for dname in list(dirnames):
+            if dname in {".git", "__pycache__", ".pytest_cache"}:
+                continue
+            entry = dp / dname
+            try:
+                st = os.lstat(entry)
+            except OSError:
+                continue
+            if dlc._is_symlink_or_reparse_point(st):
                 rel = entry.relative_to(root).as_posix()
                 resolved = pathlib.Path(os.path.realpath(entry))
                 try:
@@ -163,10 +174,92 @@ def _find_escaping_symlinks(root: pathlib.Path, *, target_scope_patterns: Option
                     escapes.append(f"symlink_escapes_repo_root:{rel}->{resolved}")
                     continue
                 if target_scope_patterns is not None and not _pattern_matches(resolved_rel, target_scope_patterns):
-                    # Symlinks inside allowed scope pointing outside allowed scope are rejected
+                    if _pattern_matches(rel, target_scope_patterns):
+                        escapes.append(f"symlink_escapes_write_scope:{rel}->{resolved_rel}")
+            else:
+                keep_dirs.append(dname)
+        dirnames[:] = keep_dirs
+
+        for fname in list(filenames):
+            entry = dp / fname
+            try:
+                st = os.lstat(entry)
+            except OSError:
+                continue
+            if dlc._is_symlink_or_reparse_point(st):
+                rel = entry.relative_to(root).as_posix()
+                resolved = pathlib.Path(os.path.realpath(entry))
+                try:
+                    resolved_rel = resolved.relative_to(root_res).as_posix()
+                except ValueError:
+                    escapes.append(f"symlink_escapes_repo_root:{rel}->{resolved}")
+                    continue
+                if target_scope_patterns is not None and not _pattern_matches(resolved_rel, target_scope_patterns):
                     if _pattern_matches(rel, target_scope_patterns):
                         escapes.append(f"symlink_escapes_write_scope:{rel}->{resolved_rel}")
     return escapes
+
+
+def _collect_links(root: pathlib.Path) -> Dict[str, str]:
+    """Collect symlinks and Windows reparse points without descending into linked/reparse directories."""
+    links: Dict[str, str] = {}
+    if not root.exists():
+        return links
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = pathlib.Path(dirpath)
+        keep_dirs: List[str] = []
+        for dname in list(dirnames):
+            if dname in {".git", "__pycache__", ".pytest_cache"}:
+                continue
+            entry = dp / dname
+            try:
+                st = os.lstat(entry)
+            except OSError:
+                continue
+            if dlc._is_symlink_or_reparse_point(st):
+                rel = entry.relative_to(root).as_posix()
+                try:
+                    target_sig = os.readlink(entry)
+                except OSError:
+                    target_sig = f"reparse:{getattr(st, 'st_reparse_tag', 0)}:{os.path.realpath(entry)}"
+                links[rel] = target_sig
+            else:
+                keep_dirs.append(dname)
+        dirnames[:] = keep_dirs
+
+        for fname in list(filenames):
+            entry = dp / fname
+            try:
+                st = os.lstat(entry)
+            except OSError:
+                continue
+            if dlc._is_symlink_or_reparse_point(st):
+                rel = entry.relative_to(root).as_posix()
+                try:
+                    target_sig = os.readlink(entry)
+                except OSError:
+                    target_sig = f"reparse:{getattr(st, 'st_reparse_tag', 0)}:{os.path.realpath(entry)}"
+                links[rel] = target_sig
+    return links
+
+
+def _verify_non_symlink_harness_in_product_root(task_root_res: pathlib.Path, effective_harness_rel: str) -> None:
+    """Verify task_root/<effective_harness_rel> is a real non-symlink dir with regular adapters/default/adapter.yml."""
+    cur = task_root_res
+    for seg in [s for s in effective_harness_rel.split("/") if s and s != "."]:
+        cur = cur / seg
+        st = os.lstat(cur)
+        if dlc._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"harness_dir_not_regular_directory:{cur}")
+    for sub in ("adapters", "default"):
+        cur = cur / sub
+        st = os.lstat(cur)
+        if dlc._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"harness_adapter_dir_not_regular_directory:{cur}")
+    def_yml = cur / "adapter.yml"
+    st_f = os.lstat(def_yml)
+    if dlc._is_symlink_or_reparse_point(st_f) or not stat.S_ISREG(st_f.st_mode):
+        raise ValueError(f"default_adapter_yml_not_regular_file:{def_yml}")
 
 
 def _snapshot_tree(root: pathlib.Path) -> Dict[str, Tuple[int, int, str]]:
@@ -588,6 +681,7 @@ def run_bounded_step(
     run_id: str,
     attempt_index: int = 1,
     isolation_driver: str = "auto",
+    adapter_id: Optional[str] = None,
     worker_cmd: Optional[str] = None,
     declared_targets: Optional[List[str]] = None,
     jev_fixture: Optional[pathlib.Path] = None,
@@ -718,6 +812,44 @@ def run_bounded_step(
         return _reject_pre_launch(tools_msg, "pre_launch_tool_pin_failed", failure_cls="tool_missing_restore")
     base_pinned["tools"] = pinned_tools
 
+    # 1b. Validate and pin doc_lint policy, root_kind, and effective_harness_rel BEFORE worker launch (§3.2 / §3.4.1)
+    try:
+        if target_repo_kind == "harness_submodule":
+            root_kind = "harness"
+            actual_harness_rel: Optional[str] = None
+            separate_product_workspace = False
+        elif target_repo_kind == "product_root":
+            root_kind = "product"
+            repo_res = pathlib.Path(os.path.realpath(repo_root))
+            task_res = pathlib.Path(os.path.realpath(task_root))
+            try:
+                rel_h = repo_res.relative_to(task_res).as_posix()
+                if repo_res == task_res or rel_h == ".":
+                    actual_harness_rel = None
+                    separate_product_workspace = True
+                else:
+                    actual_harness_rel = rel_h
+                    separate_product_workspace = False
+            except ValueError:
+                actual_harness_rel = None
+                separate_product_workspace = True
+        else:
+            raise ValueError(f"unsupported_target_repo_kind:{target_repo_kind}")
+
+        pinned_adapter = al.load_adapter(repo_root, adapter_id=adapter_id)
+        pinned_doc_lint_policy = al.resolve_doc_lint_policy(repo_root, adapter_id=adapter_id)
+        effective_harness_rel = al.resolve_effective_harness_rel(
+            root_kind=root_kind,
+            adapter=pinned_adapter,
+            actual_harness_rel=actual_harness_rel,
+        )
+        if root_kind == "product" and separate_product_workspace:
+            _verify_non_symlink_harness_in_product_root(
+                pathlib.Path(os.path.realpath(task_root)), effective_harness_rel
+            )
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        return _reject_pre_launch(f"doc_lint_policy_invalid:{exc}", "pre_launch_policy_failed", failure_cls="env_error")
+
     # 2. Verify write_scope containment (never escape target_git_root or parent request/assignment scope)
     if not step_scopes:
         return _reject_pre_launch("empty_step_write_scope", "unisolated_rejected")
@@ -802,6 +934,7 @@ def run_bounded_step(
     }
 
     before_snap = _snapshot_tree(task_root)
+    before_links = _collect_links(task_root)
     exit_code: Optional[int] = 0
     timed_out = False
 
@@ -869,11 +1002,17 @@ def run_bounded_step(
         return _reject_pre_launch("worker_not_launched", "unisolated_rejected")
 
     after_snap = _snapshot_tree(task_root)
+    after_links = _collect_links(task_root)
     raw_changed = _diff_snapshots(before_snap, after_snap)
+    link_changed = sorted(
+        k for k in (set(before_links.keys()) | set(after_links.keys()))
+        if before_links.get(k) != after_links.get(k)
+    )
 
     # Separate internal runner/member handoff files from artifact diffs
     handoff_rel = f".agents/.tasks/{task_id}/runs/{run_id}/handoff.yml"
     artifact_changed: List[str] = []
+    in_scope_link_changed: List[str] = []
     violations: List[str] = list(cleanup_errors)
     for rel in raw_changed:
         if rel == handoff_rel:
@@ -886,6 +1025,18 @@ def run_bounded_step(
             violations.append(f"worker_modified_protected_harness_state:{rel}")
         elif not _pattern_matches(rel, step_scopes):
             violations.append(f"worker_modified_outside_write_scope:{rel}")
+
+    for rel in link_changed:
+        if rel == handoff_rel:
+            violations.append(f"worker_tampered_handoff_link:{rel}")
+        elif rel in expected_runner_hashes:
+            violations.append(f"worker_tampered_runner_file:{rel}")
+        elif rel.startswith(PROTECTED_TASK_REL_PREFIXES):
+            violations.append(f"worker_modified_protected_harness_state:{rel}")
+        elif not _pattern_matches(rel, step_scopes):
+            violations.append(f"worker_modified_outside_write_scope:{rel}")
+        else:
+            in_scope_link_changed.append(rel)
 
     # Double-check runner metadata integrity even if mtime/size collided
     for mrel, exp_h in expected_runner_hashes.items():
@@ -968,11 +1119,175 @@ def run_bounded_step(
         chk_summary = f"Member reported non-completed status: {handoff_claimed}"
         findings.append({"severity": "error", "code": "MEMBER_NON_COMPLETE", "message": chk_summary, "path": handoff_rel, "line": None})
     else:
-        run_status = "passed"
-        failure_cls = None
-        facts_verified = True
-        chk_status = "pass"
-        chk_summary = f"Gate 2 scope_and_lint passed ({len(artifact_changed)} file(s) in scope)"
+        # Stage 6: document hygiene, external lint normalization, and adapter policy guard (§3.4.1)
+        stage6_candidates = sorted(set(artifact_changed) | set(in_scope_link_changed))
+        stage6_pre_findings: List[Dict[str, Any]] = []
+        stage6_fclasses: List[str] = []
+        stage6_rank = 0  # 0=pass, 1=fail, 2=error
+        doc_lint_targets: List[str] = []
+        task_root_res = pathlib.Path(os.path.realpath(task_root))
+        active_aid = str(pinned_adapter["adapter_id"])
+        required_adapter_hrels = {
+            "adapters/default/adapter.yml",
+            f"adapters/{active_aid}/adapter.yml",
+        }
+        h_prefix = f"{effective_harness_rel}/"
+
+        def _stage6_upgrade(st_name: str, cls_name: str) -> None:
+            nonlocal stage6_rank
+            rk = {"pass": 0, "fail": 1, "error": 2}[st_name]
+            if rk > stage6_rank:
+                stage6_rank = rk
+            stage6_fclasses.append(cls_name)
+
+        for rel in stage6_candidates:
+            if root_kind == "harness":
+                h_rel: Optional[str] = rel
+            else:
+                h_rel = rel[len(h_prefix):] if rel.startswith(h_prefix) else None
+
+            is_policy_file = h_rel is not None and (
+                h_rel == "config/adapter.yml" or bool(_POLICY_ADAPTER_REL_RE.fullmatch(h_rel))
+            )
+            is_doc_or_sh = rel.lower().endswith((".md", ".sh"))
+
+            if rel in after_links:
+                stage6_pre_findings.append({
+                    "severity": "error",
+                    "code": "DOC_LINT_NON_REGULAR_FILE",
+                    "message": f"Symlink or reparse point remaining in scope: {rel}",
+                    "path": rel,
+                    "line": None,
+                })
+                _stage6_upgrade("error", "env_error")
+                continue
+
+            cand_path = task_root / rel
+            if rel not in after_snap:
+                try:
+                    st_cand = os.lstat(cand_path)
+                except FileNotFoundError:
+                    if h_rel in required_adapter_hrels:
+                        stage6_pre_findings.append({
+                            "severity": "error",
+                            "code": "DOC_LINT_ADAPTER_CONFIG_INVALID",
+                            "message": f"Required adapter configuration deleted: {rel}",
+                            "path": rel,
+                            "line": None,
+                        })
+                        _stage6_upgrade("fail", "invalid_output")
+                    # In-scope regular .md/.sh deletion is skipped
+                    continue
+                except OSError as exc:
+                    if is_policy_file or is_doc_or_sh:
+                        stage6_pre_findings.append({
+                            "severity": "error",
+                            "code": "DOC_LINT_READ_ERROR",
+                            "message": str(exc),
+                            "path": rel,
+                            "line": None,
+                        })
+                        _stage6_upgrade("error", "env_error")
+                    continue
+
+                if dlc._is_symlink_or_reparse_point(st_cand) or not stat.S_ISREG(st_cand.st_mode):
+                    if is_policy_file or is_doc_or_sh or dlc._is_symlink_or_reparse_point(st_cand):
+                        stage6_pre_findings.append({
+                            "severity": "error",
+                            "code": "DOC_LINT_NON_REGULAR_FILE",
+                            "message": f"Non-regular file remaining in scope: {rel}",
+                            "path": rel,
+                            "line": None,
+                        })
+                        _stage6_upgrade("error", "env_error")
+                continue
+
+            if is_policy_file:
+                try:
+                    raw_pol = dlc.read_regular_file_bytes_nonblocking(cand_path, anchor_root=task_root_res)
+                except dlc.NonRegularFileError as exc:
+                    stage6_pre_findings.append({
+                        "severity": "error",
+                        "code": "DOC_LINT_NON_REGULAR_FILE",
+                        "message": str(exc),
+                        "path": rel,
+                        "line": None,
+                    })
+                    _stage6_upgrade("error", "env_error")
+                    continue
+                except (FileNotFoundError, OSError) as exc:
+                    stage6_pre_findings.append({
+                        "severity": "error",
+                        "code": "DOC_LINT_READ_ERROR",
+                        "message": str(exc),
+                        "path": rel,
+                        "line": None,
+                    })
+                    _stage6_upgrade("error", "env_error")
+                    continue
+
+                try:
+                    pol_doc = al.parse_yaml_bytes_strict(raw_pol, path_label=rel)
+                    if h_rel == "config/adapter.yml":
+                        al.validate_config_adapter_doc(pol_doc, path_label=rel)
+                    else:
+                        assert h_rel is not None
+                        target_aid = h_rel.split("/")[1]
+                        al.validate_adapter_doc(pol_doc, expected_adapter_id=target_aid, path_label=rel)
+                except ValueError as exc:
+                    stage6_pre_findings.append({
+                        "severity": "error",
+                        "code": "DOC_LINT_ADAPTER_CONFIG_INVALID",
+                        "message": str(exc),
+                        "path": rel,
+                        "line": None,
+                    })
+                    _stage6_upgrade("fail", "invalid_output")
+            elif is_doc_or_sh:
+                doc_lint_targets.append(rel)
+
+        eng_rc, eng_rep = dlc.run_doc_lint_engine(
+            policy=pinned_doc_lint_policy,
+            root_kind=root_kind,
+            adapter=pinned_adapter,
+            effective_harness_rel=effective_harness_rel,
+            target_root=task_root_res,
+            file_rels=doc_lint_targets,
+        )
+        eng_rank = {"pass": 0, "fail": 1, "error": 2}[eng_rep["status"]]
+        if eng_rank > stage6_rank:
+            stage6_rank = eng_rank
+        if eng_rep.get("failure_classification"):
+            stage6_fclasses.append(str(eng_rep["failure_classification"]))
+
+        combined_findings = stage6_pre_findings + list(eng_rep["findings"])
+        base_s6_status = {0: "pass", 1: "fail", 2: "error"}[stage6_rank]
+        final_rc, final_rep = dlc.sanitize_findings_and_finalize(
+            combined_findings,
+            base_status=base_s6_status,
+            failure_classes=stage6_fclasses,
+            checked_files=max(1, len(stage6_candidates)),
+            duration_ms=max(0, int((time.monotonic() - t0) * 1000)),
+        )
+        findings = list(final_rep["findings"])
+        if final_rc == 0:
+            run_status = "passed"
+            failure_cls = None
+            facts_verified = True
+            chk_status = "pass"
+            chk_summary = f"Gate 2 scope_and_lint passed ({len(artifact_changed)} file(s) in scope)"
+        elif final_rc == 1:
+            run_status = "failed"
+            failure_cls = final_rep["failure_classification"] or "invalid_output"
+            facts_verified = False
+            chk_status = "fail"
+            chk_summary = f"Gate 2 doc/lint check failed ({final_rep['metrics']['errors']} error(s))"
+        else:
+            run_status = "failed"
+            failure_cls = final_rep["failure_classification"] or "env_error"
+            facts_verified = False
+            chk_status = "error"
+            chk_summary = f"Gate 2 doc/lint check errored ({failure_cls})"
 
     dur = max(0, int((time.monotonic() - t0) * 1000))
     chk_doc = _make_scope_and_lint_check(
@@ -1044,6 +1359,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--attempt-index", type=int, default=1)
     parser.add_argument("--isolation-driver", choices=("auto", "bwrap", "mock-strict"), default="auto")
+    parser.add_argument("--adapter", default=None)
     parser.add_argument("--worker-cmd", default=None)
     parser.add_argument("--declared-targets-json", default=None)
     parser.add_argument("--jev-fixture", default=None)
@@ -1061,6 +1377,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         run_id=args.run_id,
         attempt_index=args.attempt_index,
         isolation_driver=args.isolation_driver,
+        adapter_id=args.adapter,
         worker_cmd=args.worker_cmd,
         declared_targets=targets,
         jev_fixture=pathlib.Path(args.jev_fixture) if args.jev_fixture else None,

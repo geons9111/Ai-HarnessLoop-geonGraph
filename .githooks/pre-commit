@@ -2,21 +2,28 @@
 """5.8 .githooks/pre-commit — Gate 4 Commit & Switchover Verification Hook.
 
 Blocks commits when:
+- Git index query fails, unmerged entries exist, or staged paths are invalid UTF-8 (fail-closed)
+- Adapter policy files in the commit snapshot are invalid, missing default baseline, or
+  harness_rel mismatches the committed repository layout (§3.2 / §3.4.3)
 - Any staged file targets protected product directories defined by the active project
   adapter (`adapters/<id>/adapter.yml: forbidden_product_prefixes`) without approved
   exception (C10 / HRN-REQ-002)
-- Any tool manifest contains placeholder or mismatched SHA-256 hashes (HRN-REQ-033)
-- check_team_harness.py --selftest fails (HRN-REQ-026)
+- Any staged .md/.sh blob fails pure-Python document hygiene or external lint policy (§3.3)
+- Any tool manifest contains placeholder or mismatched SHA-256 hashes or
+  check_team_harness.py --selftest fails (HRN-REQ-026, HRN-REQ-033)
 - Optional --verify-task-id + --task-root: verifies complete transition against Gate 3 + PM judgment
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
+import posixpath
+import re
 import subprocess
 import sys
-from typing import List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 SCRIPT_FILE = pathlib.Path(__file__).resolve()
 REPO_ROOT = SCRIPT_FILE.parent.parent
@@ -27,8 +34,225 @@ if str(SCRIPTS_DIR) not in sys.path:
 import adapter_loader as al  # noqa: E402
 import check_team_harness as cth  # noqa: E402
 import contract_validator as cv  # noqa: E402
+import doc_lint_check as dlc  # noqa: E402
 
 APPROVED_PRODUCT_SYMLINK_ROOTS = (".github/agents", ".github/hooks", ".github/skills", ".agents", "AGENTS.md")
+_GIT_ENV_STRIP_KEYS = {
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+}
+_POLICY_ADAPTER_REL_RE = re.compile(r"^adapters/[^/]+/adapter\.yml$")
+_REGULAR_GIT_MODES = {"100644", "100755"}
+
+
+class _Gate4GitError(RuntimeError):
+    """Raised on fail-closed Git index/object query errors in Gate 4."""
+
+
+def _make_sub_git_env() -> Dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP_KEYS}
+
+
+def _run_git_bytes(
+    git_root: pathlib.Path,
+    args: List[str],
+    *,
+    env: Optional[Dict[str, str]] = None,
+    timeout: int = 10,
+) -> bytes:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(git_root), *args],
+            capture_output=True,
+            timeout=timeout,
+            env=env,
+        )
+    except Exception as exc:
+        raise _Gate4GitError(f"gate4_git_index_query_failed:{exc}") from exc
+    if proc.returncode != 0:
+        err_txt = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise _Gate4GitError(f"gate4_git_index_query_failed:rc={proc.returncode}:{err_txt}")
+    return proc.stdout
+
+
+def _decode_utf8_strict(raw: bytes, label: str) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _Gate4GitError(f"gate4_invalid_utf8_path:{label}:{exc}") from exc
+
+
+def _resolve_active_git_root(fallback_root: pathlib.Path) -> pathlib.Path:
+    """Resolve the worktree root currently being committed (supports product superproject + submodule)."""
+    cwd = pathlib.Path(os.path.realpath(pathlib.Path.cwd()))
+    try:
+        out = _run_git_bytes(cwd, ["rev-parse", "--show-toplevel"], timeout=10)
+        txt = _decode_utf8_strict(out, "show-toplevel").strip()
+        if txt:
+            return pathlib.Path(os.path.realpath(txt))
+    except _Gate4GitError:
+        pass
+    return pathlib.Path(os.path.realpath(fallback_root))
+
+
+def _is_policy_rel(rel: str) -> bool:
+    return rel == "config/adapter.yml" or bool(_POLICY_ADAPTER_REL_RE.fullmatch(rel))
+
+
+def _collect_staged_and_snapshot(
+    *,
+    repo_root: pathlib.Path,
+    target_git_root: pathlib.Path,
+    root_kind: str,
+    actual_harness_rel: Optional[str],
+) -> Tuple[List[str], Dict[str, bytes], Dict[str, bytes]]:
+    """Query staged files, staged .md/.sh blobs, and harness policy_files_snapshot fail-closed (§3.4.3)."""
+    # 1. Check unmerged entries in target_git_root (preserving hook Git env)
+    unmerged_raw = _run_git_bytes(target_git_root, ["ls-files", "--unmerged", "-z"], timeout=10)
+    if unmerged_raw:
+        raise _Gate4GitError("gate4_unmerged_index_entries")
+
+    # 2. Enumerate all staged changes including unborn HEAD and 160000 gitlinks despite ignoreSubmodules=all
+    diff_raw = _run_git_bytes(
+        target_git_root,
+        ["diff", "--cached", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=none"],
+        timeout=10,
+    )
+    staged_files: List[str] = []
+    staged_blobs: Dict[str, bytes] = {}
+    if diff_raw:
+        tokens = diff_raw.split(b"\x00")
+        if tokens and tokens[-1] == b"":
+            tokens.pop()
+        if len(tokens) % 2 != 0:
+            raise _Gate4GitError("gate4_git_index_query_failed:malformed_diff_cached_raw")
+        for i in range(0, len(tokens), 2):
+            meta_str = _decode_utf8_strict(tokens[i], "diff_meta")
+            path_str = _decode_utf8_strict(tokens[i + 1], "diff_path")
+            if not meta_str.startswith(":"):
+                raise _Gate4GitError(f"gate4_git_index_query_failed:unexpected_diff_meta:{meta_str}")
+            parts = meta_str[1:].split()
+            if len(parts) < 5:
+                raise _Gate4GitError(f"gate4_git_index_query_failed:short_diff_meta:{meta_str}")
+            _old_mode, new_mode, _old_oid, new_oid, status = parts[0], parts[1], parts[2], parts[3], parts[4]
+            if status.startswith("U"):
+                raise _Gate4GitError(f"gate4_unmerged_index_entries:{path_str}")
+            staged_files.append(path_str)
+            if status != "D" and new_mode in _REGULAR_GIT_MODES and path_str.lower().endswith((".md", ".sh")):
+                blob = _run_git_bytes(target_git_root, ["cat-file", "blob", new_oid], timeout=10)
+                staged_blobs[path_str] = blob
+
+    # 3. Construct policy_files_snapshot keyed by harness-relative POSIX paths
+    snapshot: Dict[str, bytes] = {}
+    if root_kind == "harness":
+        ls_raw = _run_git_bytes(
+            target_git_root,
+            ["ls-files", "--stage", "-z", "--", "config/adapter.yml", "adapters"],
+            timeout=10,
+        )
+        for rec in ls_raw.split(b"\x00"):
+            if not rec:
+                continue
+            tab_idx = rec.find(b"\t")
+            if tab_idx == -1:
+                raise _Gate4GitError("gate4_git_index_query_failed:malformed_ls_files_stage")
+            hdr = _decode_utf8_strict(rec[:tab_idx], "stage_hdr").split()
+            rel = _decode_utf8_strict(rec[tab_idx + 1:], "stage_path")
+            if len(hdr) != 3:
+                raise _Gate4GitError("gate4_git_index_query_failed:malformed_stage_header")
+            mode, oid, stage = hdr
+            if not _is_policy_rel(rel):
+                continue
+            if stage != "0":
+                raise _Gate4GitError(f"gate4_unmerged_index_entries:{rel}")
+            if mode not in _REGULAR_GIT_MODES:
+                raise _Gate4GitError(f"gate4_adapter_config_invalid:{rel}:non_regular_mode")
+            snapshot[rel] = _run_git_bytes(target_git_root, ["cat-file", "blob", oid], timeout=10)
+    else:
+        assert actual_harness_rel is not None
+        h_prefix = f"{actual_harness_rel}/"
+        ls_raw = _run_git_bytes(
+            target_git_root,
+            ["ls-files", "--stage", "-z", "--", actual_harness_rel],
+            timeout=10,
+        )
+        exact_entries: List[Tuple[str, str, str]] = []
+        direct_entries: List[Tuple[str, str, str, str]] = []
+        for rec in ls_raw.split(b"\x00"):
+            if not rec:
+                continue
+            tab_idx = rec.find(b"\t")
+            if tab_idx == -1:
+                raise _Gate4GitError("gate4_git_index_query_failed:malformed_ls_files_stage")
+            hdr = _decode_utf8_strict(rec[:tab_idx], "stage_hdr").split()
+            rel = _decode_utf8_strict(rec[tab_idx + 1:], "stage_path")
+            if len(hdr) != 3:
+                raise _Gate4GitError("gate4_git_index_query_failed:malformed_stage_header")
+            mode, oid, stage = hdr
+            if stage != "0":
+                raise _Gate4GitError(f"gate4_unmerged_index_entries:{rel}")
+            if rel == actual_harness_rel:
+                exact_entries.append((mode, oid, stage))
+            elif rel.startswith(h_prefix):
+                direct_entries.append((mode, oid, stage, rel[len(h_prefix):]))
+
+        if exact_entries:
+            if len(exact_entries) != 1:
+                raise _Gate4GitError(f"gate4_unmerged_index_entries:{actual_harness_rel}")
+            e_mode, sub_oid, e_stage = exact_entries[0]
+            if e_stage != "0":
+                raise _Gate4GitError(f"gate4_unmerged_index_entries:{actual_harness_rel}")
+            if e_mode != "160000":
+                raise _Gate4GitError(f"gate4_adapter_config_invalid:{actual_harness_rel}:non_regular_mode")
+            # Path B: submodule gitlink -> query submodule commit tree with stripped sub_git_env
+            sub_env = _make_sub_git_env()
+            try:
+                tree_raw = _run_git_bytes(
+                    repo_root,
+                    ["ls-tree", "-r", "-z", sub_oid, "--", "config/adapter.yml", "adapters"],
+                    env=sub_env,
+                    timeout=10,
+                )
+            except _Gate4GitError as exc:
+                raise _Gate4GitError(f"gate4_git_index_query_failed:submodule_commit_missing:{sub_oid}") from exc
+
+            for rec in tree_raw.split(b"\x00"):
+                if not rec:
+                    continue
+                tab_idx = rec.find(b"\t")
+                if tab_idx == -1:
+                    raise _Gate4GitError("gate4_git_index_query_failed:malformed_ls_tree")
+                hdr = _decode_utf8_strict(rec[:tab_idx], "tree_hdr").split()
+                h_rel = _decode_utf8_strict(rec[tab_idx + 1:], "tree_path")
+                if len(hdr) != 3:
+                    raise _Gate4GitError("gate4_git_index_query_failed:malformed_tree_header")
+                mode, obj_type, oid = hdr
+                if not _is_policy_rel(h_rel):
+                    continue
+                if obj_type != "blob" or mode not in _REGULAR_GIT_MODES:
+                    raise _Gate4GitError(f"gate4_adapter_config_invalid:{h_rel}:non_regular_mode")
+                snapshot[h_rel] = _run_git_bytes(
+                    repo_root, ["cat-file", "blob", oid], env=sub_env, timeout=10
+                )
+        elif direct_entries:
+            # Path A: directly tracked under parent index
+            for mode, oid, stage, h_rel in direct_entries:
+                if not _is_policy_rel(h_rel):
+                    continue
+                if stage != "0":
+                    raise _Gate4GitError(f"gate4_unmerged_index_entries:{h_rel}")
+                if mode not in _REGULAR_GIT_MODES:
+                    raise _Gate4GitError(f"gate4_adapter_config_invalid:{h_rel}:non_regular_mode")
+                snapshot[h_rel] = _run_git_bytes(target_git_root, ["cat-file", "blob", oid], timeout=10)
+        else:
+            raise _Gate4GitError("gate4_harness_not_in_parent_index")
+
+    return staged_files, staged_blobs, snapshot
 
 
 def verify_gate4_commit(
@@ -39,15 +263,88 @@ def verify_gate4_commit(
     verify_task_root: Optional[pathlib.Path] = None,
     verify_task_id: Optional[str] = None,
     adapter_id: Optional[str] = None,
+    target_git_root: Optional[pathlib.Path] = None,
+    staged_blobs: Optional[Mapping[str, bytes]] = None,
+    policy_files_snapshot: Optional[Mapping[str, bytes]] = None,
+    actual_harness_rel: Optional[str] = None,
 ) -> Tuple[bool, List[str]]:
-    """Pure Gate 4 validator invoked by .githooks/pre-commit and Step 6/8/Adapter tests."""
-    repo_root = repo_root.resolve()
+    """Pure Gate 4 validator invoked by .githooks/pre-commit and Step 6/8/Adapter/Integration tests."""
+    repo_root_res = pathlib.Path(os.path.realpath(repo_root))
     reasons: List[str] = []
     exceptions = set(approved_exceptions or [])
 
-    adapter = al.load_adapter(repo_root, adapter_id=adapter_id)
-    forbidden_prefixes = tuple(str(p) for p in (adapter.get("forbidden_product_prefixes") or ()) if p)
+    try:
+        adapter = al.load_adapter(
+            repo_root_res,
+            adapter_id=adapter_id,
+            policy_files_snapshot=policy_files_snapshot,
+        )
+        policy = al.resolve_doc_lint_policy(
+            repo_root_res,
+            adapter_id=adapter_id,
+            policy_files_snapshot=policy_files_snapshot,
+        )
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        return False, [f"gate4_adapter_config_invalid:{exc}"]
 
+    # Determine root_kind and effective_harness_rel per §3.2.2
+    eff_actual_hrel = actual_harness_rel
+    if target_git_root is not None:
+        tgr_res = pathlib.Path(os.path.realpath(target_git_root))
+        if tgr_res == repo_root_res:
+            root_kind = "harness"
+            eff_actual_hrel = None
+        else:
+            root_kind = "product"
+            if eff_actual_hrel is None:
+                try:
+                    eff_actual_hrel = repo_root_res.relative_to(tgr_res).as_posix()
+                except ValueError:
+                    return False, ["gate4_adapter_harness_rel_mismatch"]
+    else:
+        if eff_actual_hrel is not None:
+            norm_a = posixpath.normpath(str(eff_actual_hrel).replace("\\", "/"))
+            root_kind = "harness" if norm_a == "." else "product"
+            if root_kind == "harness":
+                eff_actual_hrel = None
+        else:
+            norm_hrel = posixpath.normpath(str(adapter.get("harness_rel") or ".").replace("\\", "/"))
+            root_kind = "harness" if norm_hrel == "." else "product"
+            eff_actual_hrel = None
+
+    try:
+        effective_harness_rel = al.resolve_effective_harness_rel(
+            root_kind=root_kind,
+            adapter=adapter,
+            actual_harness_rel=eff_actual_hrel,
+        )
+    except ValueError as exc:
+        return False, [f"gate4_adapter_harness_rel_mismatch:{exc}"]
+
+    # Strictly validate any staged non-active adapter YAML or config/adapter.yml present in snapshot
+    if policy_files_snapshot is not None and staged_files:
+        h_prefix = f"{effective_harness_rel}/"
+        for sf in staged_files:
+            fnorm = str(sf).replace("\\", "/")
+            while fnorm.startswith("./"):
+                fnorm = fnorm[2:]
+            if root_kind == "harness":
+                h_rel: Optional[str] = fnorm
+            else:
+                h_rel = fnorm[len(h_prefix):] if fnorm.startswith(h_prefix) else None
+            if h_rel is not None and _is_policy_rel(h_rel) and h_rel in policy_files_snapshot:
+                try:
+                    pdoc = al.parse_yaml_bytes_strict(bytes(policy_files_snapshot[h_rel]), path_label=h_rel)
+                    if h_rel == "config/adapter.yml":
+                        al.validate_config_adapter_doc(pdoc, path_label=h_rel)
+                    else:
+                        aid_name = h_rel.split("/")[1]
+                        al.validate_adapter_doc(pdoc, expected_adapter_id=aid_name, path_label=h_rel)
+                except ValueError as exc:
+                    reasons.append(f"gate4_adapter_config_invalid:{h_rel}:{exc}")
+
+    # Forbidden product prefixes check on ALL staged_files (incl. deletions, 120000, 160000 gitlinks)
+    forbidden_prefixes = tuple(str(p) for p in (adapter.get("forbidden_product_prefixes") or ()) if p)
     if staged_files and forbidden_prefixes:
         for f in staged_files:
             fnorm = str(f).replace("\\", "/")
@@ -56,7 +353,22 @@ def verify_gate4_commit(
             if fnorm.startswith(forbidden_prefixes) and fnorm not in exceptions:
                 reasons.append(f"gate4_forbidden_product_path_staged:{fnorm}")
 
-    rc, diag = cth.run_diagnostics(repo_root, selftest_mode=True)
+    # Document hygiene & external lint check on staged_blobs (empty blob set for legacy virtual-path tests)
+    blobs_to_check: Dict[str, bytes] = dict(staged_blobs) if staged_blobs is not None else {}
+    dl_rc, dl_rep = dlc.run_doc_lint_engine(
+        policy=policy,
+        root_kind=root_kind,
+        adapter=adapter,
+        effective_harness_rel=effective_harness_rel,
+        blobs=blobs_to_check,
+    )
+    if dl_rc != 0:
+        dl_codes = [f.get("code") for f in dl_rep.get("findings", []) if f.get("severity") == "error"]
+        reasons.append(f"gate4_doc_lint_failed:{dl_codes}")
+
+    # Pass effective adapter's harness_rel to check_team_harness so it never re-loads worktree adapter.yml
+    effective_tgr = str(adapter.get("harness_rel") or ".")
+    rc, diag = cth.run_diagnostics(repo_root_res, selftest_mode=True, target_git_root=effective_tgr)
     if rc != 0 or diag.get("status") != "pass":
         codes = [f.get("code") for f in diag.get("findings", []) if f.get("severity") == "error"]
         reasons.append(f"gate4_check_team_harness_failed:{codes}")
@@ -73,35 +385,6 @@ def verify_gate4_commit(
     return (len(reasons) == 0), reasons
 
 
-def _resolve_active_git_root(fallback_root: pathlib.Path) -> pathlib.Path:
-    """Resolve the worktree root currently being committed (supports product superproject + submodule)."""
-    cwd = pathlib.Path.cwd().resolve()
-    try:
-        p = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if p.returncode == 0 and p.stdout.strip():
-            return pathlib.Path(p.stdout.strip()).resolve()
-    except Exception:
-        pass
-    return fallback_root
-
-
-def _get_git_staged_files(repo_root: pathlib.Path) -> List[str]:
-    target_root = _resolve_active_git_root(repo_root)
-    try:
-        p = subprocess.run(
-            ["git", "-C", str(target_root), "diff", "--cached", "--name-only"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if p.returncode == 0:
-            return [line.strip() for line in p.stdout.splitlines() if line.strip()]
-    except Exception:
-        pass
-    return []
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="5.8 Gate 4 pre-commit hook")
     parser.add_argument("--adapter", default=None, help="Project adapter ID (overrides HARNESS_ADAPTER / config/adapter.yml)")
@@ -109,18 +392,62 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--verify-task-id", default=None)
     args = parser.parse_args(argv)
 
-    staged = _get_git_staged_files(REPO_ROOT)
+    repo_root_res = pathlib.Path(os.path.realpath(REPO_ROOT))
+    target_git_root = _resolve_active_git_root(repo_root_res)
+
+    if target_git_root == repo_root_res:
+        root_kind = "harness"
+        actual_harness_rel: Optional[str] = None
+    else:
+        try:
+            actual_harness_rel = repo_root_res.relative_to(target_git_root).as_posix()
+            root_kind = "product"
+        except ValueError:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "gate": "gate4_pre_commit",
+                        "reasons": ["gate4_adapter_harness_rel_mismatch:repo_root_not_inside_target_git_root"],
+                    },
+                    indent=2,
+                ),
+                file=sys.stderr,
+            )
+            return 1
+
+    try:
+        staged_files, staged_blobs, policy_snapshot = _collect_staged_and_snapshot(
+            repo_root=repo_root_res,
+            target_git_root=target_git_root,
+            root_kind=root_kind,
+            actual_harness_rel=actual_harness_rel,
+        )
+    except _Gate4GitError as exc:
+        print(
+            json.dumps(
+                {"ok": False, "gate": "gate4_pre_commit", "reasons": [str(exc)]},
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
     ok, reasons = verify_gate4_commit(
-        REPO_ROOT,
-        staged_files=staged,
+        repo_root_res,
+        staged_files=staged_files,
         verify_task_root=pathlib.Path(args.verify_task_root) if args.verify_task_root else None,
         verify_task_id=args.verify_task_id,
         adapter_id=args.adapter,
+        target_git_root=target_git_root,
+        staged_blobs=staged_blobs,
+        policy_files_snapshot=policy_snapshot,
+        actual_harness_rel=actual_harness_rel,
     )
     if not ok:
         print(json.dumps({"ok": False, "gate": "gate4_pre_commit", "reasons": reasons}, indent=2), file=sys.stderr)
         return 1
-    print(json.dumps({"ok": True, "gate": "gate4_pre_commit", "staged_checked": len(staged)}))
+    print(json.dumps({"ok": True, "gate": "gate4_pre_commit", "staged_checked": len(staged_files)}))
     return 0
 
 

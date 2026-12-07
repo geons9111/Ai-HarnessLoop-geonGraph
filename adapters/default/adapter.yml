@@ -18,3 +18,18 @@ runtime:
   daemon_manager: "manual"
   shell: "sh"
   symlink_strategy: "direct_path"
+doc_lint:
+  doc_rules_enabled: true
+  external_lint: "off"
+  lint_runner_path: null
+  lint_runner_sha256: null
+  markdownlint_config: null
+  timeout_sec: 60
+  formal_doc_prefixes: []
+  task_ref_exempt_prefixes:
+    - ".agents/"
+    - "templates/"
+    - "tests/fixtures/"
+    - "docs/"
+    - "skills/"
+  extra_doc_checks: []
