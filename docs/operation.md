@@ -17,6 +17,7 @@ python3 scripts/pmo.py submit --task-root <dir> --task-id HRN-YYYYMMDD-NNN --com
 ```
 
 - 掲示のみを行い消費・起動を行わない場合は `--no-tick` を付与する。
+- ディスクを変更せずに事前検証プレビューのみを行う場合は `--dry-run` を付与する。
 - ディスパッチが必要な命令を同期投入する場合は `--worker-cmd`（または環境変数 `HARNESS_WORKER_CMD`）を指定する。
 
 ## 2. PM セッション交代（`handover`）
@@ -49,3 +50,8 @@ bash scripts/pmo.sh handover --task-id HRN-YYYYMMDD-NNN --client github_copilot 
 - `.agents/.tasks/<task_id>/.pmo.lock` の単一 writer 排他は、同一永続ファイル（unlink しない単一 inode）に対する **OS カーネル排他ロック（POSIX `fcntl.flock` / Windows `msvcrt.locking`）＋プロセス内スレッド mutex** で保証する（ファイル内 `L pid=<pid> ts=<UTC>` は観測用記録であり、所有者判定をファイル名・PID 文字列に依存しない）。
 - 保持プロセスが異常終了（`SIGKILL` 含む）した場合は、OS カーネルが即座にファイルロックを自動解放するため、残留ロックファイルがあっても次工程は安全にロックを再取得できる。
 - 強制終了後にタスク状態停滞（`dispatched` 残留など）が疑われる場合は、`status.yml` の状態を確認した上で `scripts/pmo.py recover --task-root <dir> --task-id <id>` を実行する。
+
+## 6. PMO デーモンハートビート
+
+- `python3 scripts/pmo.py daemon` は、`--heartbeat-dir` または環境変数 `HARNESS_CONFIG_DIR`（未指定の常駐時は `~/.config/ai-harness`）に `pmo.pid` と `pmo-heartbeat.json` を原子的に出力する。
+- `SIGTERM` / `SIGINT` で正常停止時に `state: "stopped"` を記録して自 PID の `pmo.pid` を削除する。スキーマ・4状態判定の詳細は [`board-integration-design.md`](board-integration-design.md) を参照する。

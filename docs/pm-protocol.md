@@ -17,7 +17,7 @@ PM からの命令投入は `python3 scripts/pmo.py submit`（セッション交
 
 | 終了コード | `command_outcome` | 意味 |
 | --- | --- | --- |
-| `0` | `"accepted"` / `"published_only"` | 同期消費で受理完了、または `--no-tick` で掲示完了 |
+| `0` | `"accepted"` / `"published_only"` / `"dry_run_ok"` | 同期消費で受理完了、`--no-tick` で掲示完了、または `--dry-run` でディスク無変更の事前検証通過 |
 | `1` | `"rejected"` / `"duplicate_ignored"` / `"runtime_error"` | 受付・消費時の拒否、処理済み重複無視、または実行時エラー |
 | `2` | `"validation_error"` | 引数・静的契約違反、タスク未初期化、不正アダプタ設定、またはディスパッチ必須時の Worker 欠落 |
 | `3` | `"conflict_refused"` | 生産者側の同名ファイルまたは同一 `command_id` 重複による拒否 |

@@ -201,9 +201,17 @@
 ## 6. 未確定・詳細設計への引継ぎ事項（TODO）
 
 本書で要求を定義済みであり、後続フェーズで仕様・検証を確定する項目：
+
 1. **1.0**：ハーネスリポジトリ `README.md` と共通テンプレートの骨格作成（契約正本確定は 0.1・0.2 の Sol 再レビュー通過後）。
 2. **2.4 / 10.1**：Azure VM 上での Hook 非依存事前隔離境界の具体的実装手段（worktree＋read-only bind 等）の選定と負例検証。
 3. **4.5**：Antigravity フック入力アダプタのイベント形式確定。
 4. **2.2 / 2.7**：PM セッションのイベント表示・再読方式、観測間隔、長時間 Yocto ビルド進行証跡の具体フィクスチャ。
 5. **7.6 / 10.3**：製品リポジトリ設置点 symlink の各 CLI 互換検証、および切替時の現行 Doxygen 設定での自動除外確認（親設定変更要時は事前承認例外として別コミット）。
 6. **6.1 / 6.2**：Jev および Microsoft-Decision-1.1 の社内利用承認（承認前は両経路を無効とし、VM の MAI Code 2 が利用可能な場合に限って `ensemble` を使用。全経路利用不能時はモデル判定を保留しツール不足として記録）。
+
+---
+
+## 7. 追補要求仕様の参照（`HRN-REQ-040` 〜 `HRN-REQ-048`）
+
+- `HRN-REQ-040` は PM ガバナンス・事前ヘルス確認拡張用に予約する。
+- 観測状況板連携・PMO 単一入口整合・デーモンハートビート・マルチプラットフォーム運用に関する追補要求（`HRN-REQ-041` 〜 `HRN-REQ-048` および `TC-HRN-041` 〜 `TC-HRN-048`）の正本は [`board-integration-requirements.md`](board-integration-requirements.md)、Phase 1 コア実装設計の正本は [`board-integration-design.md`](board-integration-design.md) を参照する。

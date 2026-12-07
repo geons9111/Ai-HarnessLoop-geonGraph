@@ -15,11 +15,14 @@ import copy
 import errno
 import hashlib
 import json
+import math
 import os
 import pathlib
 import posixpath
 import re
 import shutil
+import signal
+import socket
 import stat
 import sys
 import threading
@@ -31,7 +34,7 @@ if os.name == "nt":
 else:
     import fcntl
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 import yaml
 
@@ -2608,8 +2611,11 @@ def _single_shot_admissibility_check(
     cmd: Dict[str, Any],
     req_doc: Dict[str, Any],
     st_doc: Dict[str, Any],
+    *,
+    repo_root_res: Optional[pathlib.Path] = None,
+    task_root_res: Optional[pathlib.Path] = None,
 ) -> Tuple[bool, str, str]:
-    """Single-shot admissibility check against current (req_doc, st_doc) for submit --no-tick (§2.3.4)."""
+    """Single-shot admissibility check against current (req_doc, st_doc) for submit --no-tick / --dry-run."""
     action = str(cmd["action"])
     srole = str(cmd["sender_role"])
     aid = cmd.get("target_assignment_id")
@@ -2620,7 +2626,16 @@ def _single_shot_admissibility_check(
         if not ok_l:
             return False, l_msg, "pm_command_rejected"
 
-    if action == "submit_plan":
+    if action == "submit_request":
+        try:
+            cur_req = cv.load_yaml_strict(task_dir / "task-request.yml")
+            rerrs = cv.validate_task_request(cur_req)
+        except Exception as exc:
+            return False, f"invalid_task_request:{exc}", "pm_command_rejected"
+        if rerrs:
+            return False, f"invalid_task_request:{';'.join(rerrs)}", "pm_command_rejected"
+
+    elif action == "submit_plan":
         st_asg = next((a for a in st_doc.get("assignments", []) if a.get("assignment_id") == aid), None)
         if st_asg is None:
             return False, f"unknown_assignment:{aid}", "pm_command_rejected"
@@ -2676,6 +2691,36 @@ def _single_shot_admissibility_check(
             ev_type = "budget_exceeded" if "budget" in d_reason or "limit" in d_reason else "pm_command_rejected"
             return False, d_reason, ev_type
 
+    elif action == "execute_gate3":
+        if st_doc.get("task_status") in {"aborted", "completed"}:
+            return False, f"task_in_terminal_state:{st_doc.get('task_status')}", "pm_command_rejected"
+        cur_rs_hash = (st_doc.get("current_result_set") or {}).get("result_set_hash")
+        exp_hash = cmd.get("expected_result_set_hash")
+        if cmd.get("request_version") != st_doc.get("request_version") or not exp_hash or exp_hash != cur_rs_hash:
+            return (
+                False,
+                f"gate3_precondition_mismatch:req_ver={cmd.get('request_version')},exp_hash={exp_hash}",
+                "pm_command_rejected",
+            )
+
+    elif action == "request_complete":
+        if st_doc.get("task_status") != "running":
+            return False, f"cannot_complete_from_status:{st_doc.get('task_status')}", "pm_command_rejected"
+        eff_task_root = task_root_res if task_root_res is not None else task_dir.parent.parent.parent
+        eff_repo_root = repo_root_res if repo_root_res is not None else REPO_ROOT_DEFAULT
+        try:
+            ok_comp, c_reason = _verify_complete_transition_readonly(
+                eff_task_root, eff_repo_root, task_id, req_doc, st_doc, cmd
+            )
+        except (FileNotFoundError, yaml.YAMLError, json.JSONDecodeError, ValueError) as exc:
+            return False, f"complete_artifact_invalid_or_missing:{exc}", "pm_command_rejected"
+        if not ok_comp:
+            return False, c_reason, "pm_command_rejected"
+
+    elif action == "resume_task":
+        if st_doc.get("task_status") in {"aborted", "completed"}:
+            return False, f"cannot_resume_terminal_state:{st_doc.get('task_status')}", "pm_command_rejected"
+
     return True, "ok", "pm_command_rejected"
 
 
@@ -2689,8 +2734,9 @@ def submit_command(
     adapter_id: Optional[str] = None,
     worker_cmd: Optional[str] = None,
     no_tick: bool = False,
+    dry_run: bool = False,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Unified submit entrypoint (§2.3.4 / §2.4)."""
+    """Unified submit entrypoint (§2.3.4 / §2.4 / board-integration-design §3)."""
     cmd_id: Optional[str] = None
     warnings: List[str] = []
     published_path: Optional[str] = None
@@ -2702,7 +2748,7 @@ def submit_command(
         repo_root_res = pathlib.Path(os.path.realpath(repo_root))
         task_root_res = pathlib.Path(os.path.realpath(task_root))
 
-        if no_tick:
+        if dry_run or no_tick:
             try:
                 _resolve_isolation_driver(repo_root_res, isolation_driver, adapter_id=adapter_id)
             except (ValueError, FileNotFoundError) as exc:
@@ -2717,6 +2763,42 @@ def submit_command(
             eff_worker_cmd = _resolve_worker_cmd(worker_cmd)
 
         task_dir = _ensure_non_symlink_task_paths(task_root_res, task_id)
+
+        if dry_run:
+            req_doc = cv.load_yaml_strict(task_dir / "task-request.yml")
+            st_doc = cv.load_yaml_strict(task_dir / "status.yml")
+            lease_epoch = int((st_doc.get("pm_lease") or {}).get("lease_epoch", 0))
+            _check_producer_duplicate_locked(task_root_res, task_dir, st_doc, dest_name, cmd_id)
+            ok_adm, adm_reason, _ = _single_shot_admissibility_check(
+                task_dir,
+                task_id,
+                cmd,
+                req_doc,
+                st_doc,
+                repo_root_res=repo_root_res,
+                task_root_res=task_root_res,
+            )
+            if not ok_adm:
+                return 1, _make_structured_payload(
+                    ok=False,
+                    command_outcome="rejected",
+                    command_id=cmd_id,
+                    published_path=None,
+                    reason=adm_reason,
+                    warnings=warnings,
+                    lease_epoch=lease_epoch,
+                    dispatched=[],
+                )
+            return 0, _make_structured_payload(
+                ok=True,
+                command_outcome="dry_run_ok",
+                command_id=cmd_id,
+                published_path=None,
+                reason=None,
+                warnings=warnings,
+                lease_epoch=lease_epoch,
+                dispatched=[],
+            )
 
         should_dispatch = False
         outcomes: List[Dict[str, Any]] = []
@@ -2736,7 +2818,13 @@ def submit_command(
 
             if no_tick:
                 ok_adm, adm_reason, ev_type = _single_shot_admissibility_check(
-                    task_dir, task_id, cmd, req_doc, st_doc
+                    task_dir,
+                    task_id,
+                    cmd,
+                    req_doc,
+                    st_doc,
+                    repo_root_res=repo_root_res,
+                    task_root_res=task_root_res,
                 )
                 if not ok_adm:
                     _atomic_publish_file_locked(rej_dir, dest_name, raw_bytes)
@@ -3041,6 +3129,481 @@ def handover_command(
         )
 
 
+HEARTBEAT_KEYS: Tuple[str, ...] = (
+    "schema_version",
+    "pid",
+    "host",
+    "adapter",
+    "state",
+    "started_at_utc",
+    "last_tick_utc",
+    "tick_interval_sec",
+    "pending_inbox_count",
+    "active_task_ids",
+)
+HEARTBEAT_STATES = {"running", "stopped"}
+TERMINAL_TASK_STATUSES = {"completed", "aborted"}
+_UTC_ISO8601_Z_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+
+
+def _resolve_heartbeat_dir(
+    *,
+    heartbeat_dir: Optional[str],
+    no_heartbeat: bool,
+    once: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[pathlib.Path]:
+    """Resolve daemon PID/heartbeat output directory per board-integration-design §2.1."""
+    if heartbeat_dir is not None and no_heartbeat:
+        raise ValueError("conflicting_heartbeat_options")
+    if no_heartbeat:
+        return None
+    if heartbeat_dir is not None:
+        if not isinstance(heartbeat_dir, str) or not heartbeat_dir.strip():
+            raise ValueError("empty_heartbeat_dir")
+        return pathlib.Path(heartbeat_dir.strip()).expanduser()
+    env_map = os.environ if env is None else env
+    cfg_env = str(env_map.get("HARNESS_CONFIG_DIR") or "").strip()
+    if cfg_env:
+        return pathlib.Path(cfg_env).expanduser()
+    if once:
+        return None
+    return pathlib.Path.home() / ".config" / "ai-harness"
+
+
+def _anchor_heartbeat_dir(hb_dir: pathlib.Path) -> pathlib.Path:
+    p = pathlib.Path(hb_dir).expanduser()
+    if p.is_absolute():
+        return p
+    return pathlib.Path(os.path.realpath(pathlib.Path.cwd())) / p
+
+
+def _validate_non_symlink_dir_chain(dir_path: pathlib.Path, *, must_exist: bool = False) -> None:
+    if ".." in dir_path.parts:
+        raise PmoSymlinkError("symlinked_heartbeat_path_forbidden")
+    parts = dir_path.parts
+    if not parts:
+        raise PmoSymlinkError("symlinked_heartbeat_path_forbidden")
+    cur = pathlib.Path(parts[0])
+    for seg in parts[1:]:
+        cur = cur / seg
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            if must_exist:
+                raise
+            break
+        if dlc._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
+            raise PmoSymlinkError("symlinked_heartbeat_path_forbidden")
+
+
+def _ensure_non_symlink_heartbeat_paths(hb_dir: pathlib.Path, *, create: bool = False) -> pathlib.Path:
+    """Validate heartbeat_dir, existing parent chain, and existing output files are non-symlink (§2.2)."""
+    hb_abs = _anchor_heartbeat_dir(hb_dir)
+    _validate_non_symlink_dir_chain(hb_abs, must_exist=False)
+    if create:
+        hb_abs.mkdir(parents=True, exist_ok=True)
+        _validate_non_symlink_dir_chain(hb_abs, must_exist=True)
+    for fname in ("pmo.pid", "pmo-heartbeat.json"):
+        fp = hb_abs / fname
+        try:
+            st = os.lstat(fp)
+        except FileNotFoundError:
+            continue
+        if dlc._is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode):
+            raise PmoSymlinkError("symlinked_heartbeat_path_forbidden")
+    return hb_abs
+
+
+def _atomic_write_text_strict(path: pathlib.Path, content: str) -> None:
+    """Write temp -> flush -> fsync -> os.replace with guaranteed temp cleanup on any failure (§2.2)."""
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    replaced = False
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                replaced = True
+                break
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.01)
+    finally:
+        if not replaced:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    _fsync_dir_best_effort(path.parent)
+
+
+def _collect_daemon_heartbeat_metrics(task_r: pathlib.Path) -> Tuple[int, List[str]]:
+    """Aggregate pending_inbox_count and active_task_ids safely without crashing on corrupt tasks (§2.3)."""
+    tasks_dir = task_r / ".agents" / ".tasks"
+    try:
+        st_root = os.lstat(tasks_dir)
+    except OSError:
+        return 0, []
+    if dlc._is_symlink_or_reparse_point(st_root) or not stat.S_ISDIR(st_root.st_mode):
+        return 0, []
+
+    pending_count = 0
+    active_ids: List[str] = []
+    try:
+        entries = sorted(tasks_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return 0, []
+
+    for td in entries:
+        try:
+            st_td = os.lstat(td)
+        except OSError:
+            continue
+        if dlc._is_symlink_or_reparse_point(st_td) or not stat.S_ISDIR(st_td.st_mode):
+            continue
+        st_file = td / "status.yml"
+        try:
+            st_sf = os.lstat(st_file)
+        except OSError:
+            continue
+        if dlc._is_symlink_or_reparse_point(st_sf) or not stat.S_ISREG(st_sf.st_mode):
+            continue
+
+        try:
+            st_doc = cv.load_yaml_strict(st_file)
+        except Exception:
+            continue
+        if not isinstance(st_doc, dict):
+            continue
+
+        tstatus = st_doc.get("task_status")
+        if isinstance(tstatus, str) and tstatus.strip() and tstatus not in TERMINAL_TASK_STATUSES:
+            active_ids.append(td.name)
+
+        inbox_dir = td / "inbox"
+        try:
+            st_in = os.lstat(inbox_dir)
+            if not dlc._is_symlink_or_reparse_point(st_in) and stat.S_ISDIR(st_in.st_mode):
+                for entry in inbox_dir.iterdir():
+                    if not entry.name.endswith(".yml"):
+                        continue
+                    try:
+                        st_e = os.lstat(entry)
+                    except OSError:
+                        continue
+                    if not dlc._is_symlink_or_reparse_point(st_e) and stat.S_ISREG(st_e.st_mode):
+                        pending_count += 1
+        except OSError:
+            pass
+
+    return pending_count, sorted(active_ids)
+
+
+def _write_heartbeat_files(
+    hb_dir: pathlib.Path,
+    *,
+    state: str,
+    started_at_utc: str,
+    tick_interval_sec: float,
+    adapter_id_resolved: str,
+    task_r: pathlib.Path,
+    write_pid: bool = False,
+) -> Dict[str, Any]:
+    hb_abs = _ensure_non_symlink_heartbeat_paths(hb_dir, create=True)
+    if write_pid:
+        _atomic_write_text_strict(hb_abs / "pmo.pid", f"{os.getpid()}\n")
+    pending_count, active_ids = _collect_daemon_heartbeat_metrics(task_r)
+    host_name = socket.gethostname().strip() or "unknown"
+    payload: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "pid": int(os.getpid()),
+        "host": host_name,
+        "adapter": adapter_id_resolved,
+        "state": state,
+        "started_at_utc": started_at_utc,
+        "last_tick_utc": _utc_now(),
+        "tick_interval_sec": float(tick_interval_sec),
+        "pending_inbox_count": int(pending_count),
+        "active_task_ids": list(active_ids),
+    }
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    _atomic_write_text_strict(hb_abs / "pmo-heartbeat.json", serialized)
+    return payload
+
+
+def _remove_own_pid_file(hb_dir: pathlib.Path) -> None:
+    """Unlink pmo.pid ONLY when it is a regular non-symlink file matching os.getpid() (§2.4)."""
+    hb_abs = _anchor_heartbeat_dir(hb_dir)
+    try:
+        _validate_non_symlink_dir_chain(hb_abs, must_exist=True)
+    except (PmoSymlinkError, OSError):
+        return
+    pid_path = hb_abs / "pmo.pid"
+    try:
+        st = os.lstat(pid_path)
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
+    if dlc._is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode):
+        return
+    try:
+        raw = dlc.read_regular_file_bytes_nonblocking(pid_path, anchor_root=hb_abs)
+        recorded = raw.decode("utf-8").strip()
+    except Exception:
+        return
+    if recorded == str(os.getpid()):
+        try:
+            pid_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _parse_utc_timestamp(val: Any) -> Optional[datetime]:
+    if not isinstance(val, str) or not _UTC_ISO8601_Z_RE.match(val):
+        return None
+    try:
+        return datetime.strptime(val, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def evaluate_pmo_heartbeat(
+    heartbeat_dir: pathlib.Path,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Pure 4-state liveness evaluator for pmo-heartbeat.json (never lets pmo.pid override state, §2.5)."""
+    hb_abs = _anchor_heartbeat_dir(pathlib.Path(heartbeat_dir))
+    pid_present = False
+
+    def _unobs(reason: str) -> Dict[str, Any]:
+        return {
+            "liveness": "unobservable",
+            "reason": reason,
+            "pid_file_present": pid_present,
+            "heartbeat": None,
+        }
+
+    try:
+        _validate_non_symlink_dir_chain(hb_abs, must_exist=True)
+    except FileNotFoundError:
+        return _unobs("heartbeat_dir_missing")
+    except (PmoSymlinkError, OSError) as exc:
+        return _unobs(f"heartbeat_dir_invalid:{exc}")
+
+    try:
+        st_pid = os.lstat(hb_abs / "pmo.pid")
+        pid_present = (not dlc._is_symlink_or_reparse_point(st_pid)) and stat.S_ISREG(st_pid.st_mode)
+    except OSError:
+        pid_present = False
+
+    hb_file = hb_abs / "pmo-heartbeat.json"
+    try:
+        raw = dlc.read_regular_file_bytes_nonblocking(hb_file, anchor_root=hb_abs)
+    except dlc.NonRegularFileError as exc:
+        return _unobs(f"heartbeat_non_regular:{exc}")
+    except (FileNotFoundError, OSError) as exc:
+        return _unobs(f"heartbeat_unreadable:{exc}")
+
+    try:
+        text = raw.decode("utf-8")
+        data = dlc._loads_json_strict(text)
+    except Exception as exc:
+        return _unobs(f"heartbeat_invalid_json:{exc}")
+
+    if not isinstance(data, dict):
+        return _unobs("heartbeat_not_object")
+    if set(data.keys()) != set(HEARTBEAT_KEYS):
+        return _unobs("heartbeat_keys_mismatch")
+    if data["schema_version"] != "1.0":
+        return _unobs("heartbeat_invalid_schema_version")
+    pid_v = data["pid"]
+    if not isinstance(pid_v, int) or isinstance(pid_v, bool) or pid_v < 1:
+        return _unobs("heartbeat_invalid_pid")
+    host_v = data["host"]
+    if not isinstance(host_v, str) or not host_v.strip():
+        return _unobs("heartbeat_invalid_host")
+    adp_v = data["adapter"]
+    if not isinstance(adp_v, str) or not adp_v.strip():
+        return _unobs("heartbeat_invalid_adapter")
+    state_v = data["state"]
+    if not isinstance(state_v, str) or state_v not in HEARTBEAT_STATES:
+        return _unobs("heartbeat_invalid_state")
+    started_dt = _parse_utc_timestamp(data["started_at_utc"])
+    last_tick_dt = _parse_utc_timestamp(data["last_tick_utc"])
+    if started_dt is None or last_tick_dt is None:
+        return _unobs("heartbeat_invalid_timestamp")
+    tick_v = data["tick_interval_sec"]
+    if not isinstance(tick_v, (int, float)) or isinstance(tick_v, bool):
+        return _unobs("heartbeat_invalid_tick_interval")
+    tick_f = float(tick_v)
+    if not math.isfinite(tick_f) or tick_f <= 0.0:
+        return _unobs("heartbeat_invalid_tick_interval")
+    pend_v = data["pending_inbox_count"]
+    if not isinstance(pend_v, int) or isinstance(pend_v, bool) or pend_v < 0:
+        return _unobs("heartbeat_invalid_pending_inbox_count")
+    act_v = data["active_task_ids"]
+    if not isinstance(act_v, list) or not all(isinstance(x, str) and bool(x.strip()) for x in act_v):
+        return _unobs("heartbeat_invalid_active_task_ids")
+
+    if state_v == "stopped":
+        return {
+            "liveness": "stopped",
+            "reason": None,
+            "pid_file_present": pid_present,
+            "heartbeat": data,
+        }
+
+    now_dt = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    threshold_sec = max(3.0 * tick_f, 60.0)
+    elapsed_sec = (now_dt - last_tick_dt).total_seconds()
+    if elapsed_sec <= threshold_sec:
+        return {
+            "liveness": "running",
+            "reason": None,
+            "pid_file_present": pid_present,
+            "heartbeat": data,
+        }
+    return {
+        "liveness": "stale",
+        "reason": f"heartbeat_stale:elapsed={elapsed_sec:.1f}s>threshold={threshold_sec:.1f}s",
+        "pid_file_present": pid_present,
+        "heartbeat": data,
+    }
+
+
+def _run_daemon_loop(
+    *,
+    repo_root: pathlib.Path,
+    task_root: Optional[pathlib.Path],
+    adapter_id: Optional[str],
+    isolation_driver: str,
+    worker_cmd: Optional[str],
+    once: bool,
+    poll_interval: float,
+    heartbeat_dir: Optional[str] = None,
+    no_heartbeat: bool = False,
+) -> int:
+    """Run PMO daemon with atomic PID/heartbeat output and SIGTERM/SIGINT clean stop (§2.1–§2.4)."""
+    if not isinstance(poll_interval, (int, float)) or isinstance(poll_interval, bool):
+        raise ValueError("invalid_poll_interval")
+    if not math.isfinite(float(poll_interval)) or float(poll_interval) <= 0.0:
+        raise ValueError("invalid_poll_interval")
+
+    hb_dir = _resolve_heartbeat_dir(
+        heartbeat_dir=heartbeat_dir,
+        no_heartbeat=no_heartbeat,
+        once=once,
+    )
+
+    repo_r = pathlib.Path(repo_root).resolve()
+    task_r = pathlib.Path(task_root).resolve() if task_root else repo_r
+    eff_iso = _validate_dispatch_policy(repo_r, isolation_driver, adapter_id=adapter_id)
+    eff_worker_cmd = _resolve_worker_cmd(worker_cmd)
+    if not eff_worker_cmd:
+        raise ValueError("missing_worker_command_for_daemon")
+    resolved_adapter = al.resolve_adapter_id(repo_r, adapter_id=adapter_id)
+
+    if hb_dir is not None:
+        _ensure_non_symlink_heartbeat_paths(hb_dir, create=False)
+
+    stop_event = threading.Event()
+    prev_handlers: Dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+        def _handle_stop(_signum: int, _frame: Any) -> None:
+            stop_event.set()
+
+        sigs = [signal.SIGINT]
+        if hasattr(signal, "SIGTERM"):
+            sigs.append(signal.SIGTERM)
+        for sig in sigs:
+            prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _handle_stop)
+
+    started_at_utc = _utc_now()
+    tasks_dir = task_r / ".agents" / ".tasks"
+    recovered_on_boot = False
+    clean_stop = False
+    try:
+        if hb_dir is not None:
+            _write_heartbeat_files(
+                hb_dir,
+                state="running",
+                started_at_utc=started_at_utc,
+                tick_interval_sec=float(poll_interval),
+                adapter_id_resolved=resolved_adapter,
+                task_r=task_r,
+                write_pid=True,
+            )
+
+        try:
+            while True:
+                if tasks_dir.is_dir():
+                    for td in sorted(tasks_dir.iterdir(), key=lambda p: p.name):
+                        if stop_event.is_set():
+                            break
+                        if td.is_dir() and (td / "status.yml").is_file():
+                            eff_iso = _validate_dispatch_policy(repo_r, isolation_driver, adapter_id=adapter_id)
+                            if not recovered_on_boot:
+                                recover_task(
+                                    task_r, repo_r, td.name,
+                                    isolation_driver=eff_iso, adapter_id=adapter_id, worker_cmd=eff_worker_cmd,
+                                )
+                            process_inbox(task_r, repo_r, td.name)
+                            dispatch_reserved(
+                                task_r, repo_r, td.name,
+                                isolation_driver=eff_iso, adapter_id=adapter_id, worker_cmd=eff_worker_cmd,
+                            )
+                recovered_on_boot = True
+                if hb_dir is not None:
+                    _write_heartbeat_files(
+                        hb_dir,
+                        state="running",
+                        started_at_utc=started_at_utc,
+                        tick_interval_sec=float(poll_interval),
+                        adapter_id_resolved=resolved_adapter,
+                        task_r=task_r,
+                        write_pid=False,
+                    )
+                if once or stop_event.is_set():
+                    clean_stop = True
+                    break
+                if stop_event.wait(timeout=float(poll_interval)):
+                    clean_stop = True
+                    break
+        except KeyboardInterrupt:
+            clean_stop = True
+
+        if clean_stop:
+            if hb_dir is not None:
+                _write_heartbeat_files(
+                    hb_dir,
+                    state="stopped",
+                    started_at_utc=started_at_utc,
+                    tick_interval_sec=float(poll_interval),
+                    adapter_id_resolved=resolved_adapter,
+                    task_r=task_r,
+                    write_pid=False,
+                )
+                _remove_own_pid_file(hb_dir)
+            return 0
+    finally:
+        for sig, prev in prev_handlers.items():
+            try:
+                signal.signal(sig, prev)
+            except Exception:
+                pass
+    return 1
+
+
 def _build_cli_parser(use_structured_json: bool) -> argparse.ArgumentParser:
     parser_cls = _StructuredJsonArgumentParser if use_structured_json else argparse.ArgumentParser
     parser = parser_cls(description="AI Harness PMO CLI")
@@ -3080,6 +3643,8 @@ def _build_cli_parser(use_structured_json: bool) -> argparse.ArgumentParser:
     p_d.add_argument("--worker-cmd", default=None)
     p_d.add_argument("--once", action="store_true")
     p_d.add_argument("--poll-interval", type=float, default=2.0)
+    p_d.add_argument("--heartbeat-dir", default=None)
+    p_d.add_argument("--no-heartbeat", action="store_true")
 
     p_sub = sub.add_parser("submit")
     p_sub.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT))
@@ -3090,6 +3655,7 @@ def _build_cli_parser(use_structured_json: bool) -> argparse.ArgumentParser:
     p_sub.add_argument("--adapter", default=None)
     p_sub.add_argument("--worker-cmd", default=None)
     p_sub.add_argument("--no-tick", action="store_true")
+    p_sub.add_argument("--dry-run", action="store_true")
 
     p_ho = sub.add_parser("handover")
     p_ho.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT))
@@ -3132,6 +3698,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             adapter_id=args.adapter,
             worker_cmd=args.worker_cmd,
             no_tick=bool(args.no_tick),
+            dry_run=bool(args.dry_run),
         )
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return rc
@@ -3196,36 +3763,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(out, indent=2))
         return 0
     if args.cmd == "daemon":
-        repo_r = pathlib.Path(args.repo_root).resolve()
-        task_r = pathlib.Path(args.task_root).resolve() if args.task_root else repo_r
-        eff_iso = _validate_dispatch_policy(repo_r, args.isolation_driver, adapter_id=args.adapter)
-        eff_worker_cmd = _resolve_worker_cmd(args.worker_cmd)
-        if not eff_worker_cmd:
-            raise ValueError("missing_worker_command_for_daemon")
-        tasks_dir = task_r / ".agents" / ".tasks"
-        recovered_on_boot = False
-        try:
-            while True:
-                if tasks_dir.is_dir():
-                    for td in sorted(tasks_dir.iterdir()):
-                        if td.is_dir() and (td / "status.yml").is_file():
-                            eff_iso = _validate_dispatch_policy(repo_r, args.isolation_driver, adapter_id=args.adapter)
-                            if not recovered_on_boot:
-                                recover_task(
-                                    task_r, repo_r, td.name,
-                                    isolation_driver=eff_iso, adapter_id=args.adapter, worker_cmd=eff_worker_cmd,
-                                )
-                            process_inbox(task_r, repo_r, td.name)
-                            dispatch_reserved(
-                                task_r, repo_r, td.name,
-                                isolation_driver=eff_iso, adapter_id=args.adapter, worker_cmd=eff_worker_cmd,
-                            )
-                recovered_on_boot = True
-                if args.once:
-                    return 0
-                time.sleep(args.poll_interval)
-        except KeyboardInterrupt:
-            return 0
+        return _run_daemon_loop(
+            repo_root=pathlib.Path(args.repo_root),
+            task_root=pathlib.Path(args.task_root) if args.task_root else None,
+            adapter_id=args.adapter,
+            isolation_driver=args.isolation_driver,
+            worker_cmd=args.worker_cmd,
+            once=bool(args.once),
+            poll_interval=float(args.poll_interval),
+            heartbeat_dir=args.heartbeat_dir,
+            no_heartbeat=bool(args.no_heartbeat),
+        )
     return 1
 
 
