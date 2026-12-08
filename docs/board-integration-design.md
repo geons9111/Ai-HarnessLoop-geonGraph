@@ -321,3 +321,28 @@ python3 ../tools/build-doxygen/mermaid_init.py --check docs/board-integration-re
 ```bash
 git status --short
 ```
+
+## 6. PMO コミット検知型 Git 状態自動更新（HRN-REQ-043）
+
+### 6.1 概要とゼロサブプロセス指紋検知
+
+PMO デーモン（`daemon`）および単発 `tick` 実行時に、対象ワークスペースのマルチリポジトリ Git 状態を読取専用で自動更新し、`<config_dir>/pmo-git-status.json`（既定 `~/.config/ai-harness/pmo-git-status.json`、環境変数 `HARNESS_CONFIG_DIR` 優先）へ原子的に出力する。
+
+- **ゼロサブプロセス指紋関数 `compute_git_commit_fingerprint(repo_root)`**: `.git/HEAD`、解決先 loose ref または `packed-refs`（worktree 時は `commondir` を含む）、および `.gitmodules` 記載の各サブモジュール HEAD をディスクから直接読み取り、ソート済み `path=head` 列の SHA-256 先頭 16 桁（hex）を算出する。コミット変化が無い通常 tick では `git` サブプロセスを一切起動しない。
+- **読取専用収集器 `collect_pmo_git_status(repo_root, refresh_trigger)`**: `. (super)` と `.gitmodules` サブモジュールに対し、`git --no-optional-locks`（タイムアウト付き、ネットワーク `fetch` なし）でブランチ・リビジョン・`origin` / `main` 同期状態・作業ツリー状態（`clean` / `dirty` / `conflict` / `detached`）・変更プレビュー・最新コミット件名と時刻を収集する。
+- **原子的書込み `write_pmo_git_status_atomic(config_dir, payload)`**: §2.2 と同一の symlink 防御・一時ファイル・`fsync`・`os.replace` 手順で `pmo-git-status.json` を置換する。
+
+### 6.2 自動更新トリガ・CLI・Fail-Safe 境界
+
+`maybe_refresh_pmo_git_status_on_commit(repo_root, config_dir, force=False)` は、次の3条件のいずれかを満たす場合のみ `collect_pmo_git_status` と原子的更新を実行し、それ以外は無変更のキャッシュヒットとして即時返却する。
+
+| 条件 | `refresh_trigger` | 動作 |
+| --- | --- | --- |
+| `--force` / `force=True` 指定 | `"pmo_manual"` | 指紋一致でも即時再収集し原子更新する |
+| `pmo-git-status.json` 未作成・破損・対象不一致 | `"pmo_snapshot"` | 初回スナップショットを生成する |
+| 前回保存値から `commit_fingerprint` が変化 | `"pmo_commit_detected"` | 新規コミットを検知し自動再収集する |
+| 上記以外（同一リポジトリ・指紋一致） | 既存値を維持 | サブプロセス起動・ファイル書込みを行わない |
+
+- **デーモン / tick 統合（Fail-Safe）**: `_run_daemon_loop`（`heartbeat_dir` 有効時の起動時と各 tick 末尾）および `tick` 末尾で `try / except` に包んで呼び出す。対象が Git リポジトリでない場合や Git 実行異常時でも、PMO の inbox 消費・ディスパッチ・ハートビート出力を絶対に中断しない。
+- **手動同期 CLI**: `python3 scripts/pmo.py git-sync [--repo-root <workspace_root>] [--config-dir <config_dir>] [--force]` を提供し、更新有無・指紋・対象件数を含む構造化 JSON を標準出力へ返す。
+- **回帰テスト**: `tests/test_pmo_git_status.py` で初回生成スキーマ、キャッシュヒット無書込み、新規コミット自動更新、`git-sync --force` CLI、無効リポジトリ・symlink 時の Fail-Safe 動作を検証する。

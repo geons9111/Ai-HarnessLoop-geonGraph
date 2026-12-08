@@ -24,6 +24,7 @@ import shutil
 import signal
 import socket
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -33,7 +34,7 @@ if os.name == "nt":
     import msvcrt
 else:
     import fcntl
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 import yaml
@@ -3480,6 +3481,601 @@ def evaluate_pmo_heartbeat(
     }
 
 
+PMO_GIT_STATUS_FILENAME = "pmo-git-status.json"
+PMO_GIT_MAX_SUBMODULES_DEFAULT = 24
+PMO_GIT_CMD_TIMEOUT_SEC = 4.5
+PMO_GIT_MAX_PREVIEW_LINES = 6
+_PMO_GIT_EXCLUDED_SUBMODULE_RE = re.compile(
+    r"(?:^|/)(?:eval-apps|meta-[a-z0-9_-]+-apps)(?:/|$)", re.IGNORECASE
+)
+_PMO_GIT_CONFLICT_LINE_RE = re.compile(r"^(?:UU|AA|DD|AU|UA|DU|UD)\s")
+_PMO_GIT_SUBMODULE_HDR_RE = re.compile(r'^\s*\[submodule\s+"([^"]+)"\]\s*$')
+_PMO_GIT_SUBMODULE_KV_RE = re.compile(r"^\s*(path|url)\s*=\s*(.+?)\s*$")
+_PMO_GIT_FINGERPRINT_CACHE: Dict[Tuple[str, str], Tuple[int, int, str, Dict[str, Any]]] = {}
+
+
+def _format_kst_timestamp(dt_utc: datetime) -> str:
+    """Format a UTC datetime into KST (`YYYY-MM-DD HH:MM:SS KST`)."""
+    kst_dt = dt_utc.astimezone(timezone(timedelta(hours=9)))
+    return kst_dt.strftime("%Y-%m-%d %H:%M:%S KST")
+
+
+def _safe_read_utf8_file(path: pathlib.Path) -> Optional[str]:
+    try:
+        if not path.is_file():
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _resolve_git_dir(repo_dir: pathlib.Path) -> Optional[pathlib.Path]:
+    """Resolve actual `.git` directory for a repo or submodule (handles `gitdir:` pointer files)."""
+    dot_git = repo_dir / ".git"
+    try:
+        if dot_git.is_dir():
+            return dot_git
+        if dot_git.is_file():
+            raw = _safe_read_utf8_file(dot_git)
+            if not raw:
+                return None
+            m = re.search(r"^\s*gitdir:\s*(.+?)\s*$", raw, re.IGNORECASE | re.MULTILINE)
+            if not m:
+                return None
+            return (repo_dir / m.group(1).strip()).resolve()
+    except OSError:
+        return None
+    return None
+
+
+def _read_ref_from_git_dir(git_dir: pathlib.Path, ref_name: str) -> Optional[str]:
+    loose_path = git_dir.joinpath(*ref_name.split("/"))
+    loose_val = _safe_read_utf8_file(loose_path)
+    if loose_val and loose_val.strip():
+        return loose_val.strip()[:40]
+
+    packed_val = _safe_read_utf8_file(git_dir / "packed-refs")
+    if packed_val:
+        for line in packed_val.splitlines():
+            if not line or line.startswith("#") or line.startswith("^"):
+                continue
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[1] == ref_name:
+                return parts[0][:40]
+    return None
+
+
+def _read_head_hash_from_git_dir(git_dir: Optional[pathlib.Path]) -> Optional[str]:
+    """Resolve HEAD commit hash purely via direct `.git` file reads (zero subprocess)."""
+    if git_dir is None:
+        return None
+    head_raw = _safe_read_utf8_file(git_dir / "HEAD")
+    if not head_raw:
+        return None
+    trimmed = head_raw.strip()
+    if not trimmed:
+        return None
+    m = re.match(r"^ref:\s*(\S+)$", trimmed, re.IGNORECASE)
+    if not m:
+        return trimmed[:40]
+    ref_name = m.group(1)
+
+    resolved_hash = _read_ref_from_git_dir(git_dir, ref_name)
+    if resolved_hash:
+        return f"{ref_name}@{resolved_hash}"
+
+    commondir_raw = _safe_read_utf8_file(git_dir / "commondir")
+    if commondir_raw and commondir_raw.strip():
+        common_dir = (git_dir / commondir_raw.strip()).resolve()
+        common_hash = _read_ref_from_git_dir(common_dir, ref_name)
+        if common_hash:
+            return f"{ref_name}@{common_hash}"
+
+    return f"{ref_name}@unborn"
+
+
+def _parse_gitmodules(repo_root: pathlib.Path) -> List[Dict[str, str]]:
+    """Parse `.gitmodules` entries (`name`, `path`, `url`) directly from disk without spawning git."""
+    raw = _safe_read_utf8_file(repo_root / ".gitmodules")
+    if not raw:
+        return []
+    entries: List[Dict[str, str]] = []
+    current: Optional[Dict[str, str]] = None
+    for line in raw.splitlines():
+        sec = _PMO_GIT_SUBMODULE_HDR_RE.match(line)
+        if sec:
+            if current and current.get("path"):
+                entries.append(current)
+            current = {"name": sec.group(1), "path": "", "url": ""}
+            continue
+        if current is None:
+            continue
+        kv = _PMO_GIT_SUBMODULE_KV_RE.match(line)
+        if kv:
+            current[kv.group(1)] = kv.group(2).strip()
+    if current and current.get("path"):
+        entries.append(current)
+    return entries
+
+
+def compute_git_commit_fingerprint(
+    repo_root: pathlib.Path,
+    *,
+    max_submodules: int = PMO_GIT_MAX_SUBMODULES_DEFAULT,
+) -> Dict[str, Any]:
+    """Compute zero-subprocess commit fingerprint across super repo and `.gitmodules` submodules (HRN-REQ-043).
+
+    Reads `.git/HEAD`, resolved loose/packed refs, and submodule HEADs directly from disk.
+    Returns `{"ok", "fingerprint", "head_count", "heads"}` matching geonGraph Board's exact SHA-256 format.
+    """
+    try:
+        resolved = pathlib.Path(repo_root).expanduser().resolve()
+    except OSError:
+        return {"ok": False, "fingerprint": None, "head_count": 0, "heads": {}}
+
+    super_git_dir = _resolve_git_dir(resolved)
+    if super_git_dir is None:
+        return {"ok": False, "fingerprint": None, "head_count": 0, "heads": {}}
+
+    heads: Dict[str, str] = {}
+    super_head = _read_head_hash_from_git_dir(super_git_dir)
+    if super_head:
+        heads["."] = super_head
+
+    for sub in _parse_gitmodules(resolved)[:max_submodules]:
+        sub_rel = sub["path"].replace("\\", "/")
+        sub_dir = resolved / sub_rel
+        sub_git_dir = _resolve_git_dir(sub_dir)
+        if sub_git_dir is None:
+            cand = super_git_dir / "modules" / sub["name"]
+            if cand.is_dir():
+                sub_git_dir = cand
+        h = _read_head_hash_from_git_dir(sub_git_dir)
+        if h:
+            heads[sub_rel] = h
+
+    keys = sorted(heads.keys())
+    payload = "\n".join(f"{k}={heads[k]}" for k in keys)
+    fingerprint = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+    return {
+        "ok": True,
+        "fingerprint": fingerprint,
+        "head_count": len(keys),
+        "heads": heads,
+    }
+
+
+def _run_git_readonly(
+    repo_dir: pathlib.Path,
+    args: List[str],
+    *,
+    timeout_sec: float = PMO_GIT_CMD_TIMEOUT_SEC,
+    strip: bool = True,
+) -> Tuple[bool, str, str]:
+    """Execute a strictly read-only `git --no-optional-locks` command with timeout (zero network fetch)."""
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", *args],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+        )
+        out = proc.stdout.strip() if strip else proc.stdout.rstrip("\r\n")
+        err = proc.stderr.strip()
+        return proc.returncode == 0, out, err
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, "", str(exc)
+
+
+def _inspect_single_git_repo(
+    repo_dir: pathlib.Path,
+    *,
+    group: str,
+    included_in_main: bool,
+    name: str,
+    url: str = "",
+) -> Dict[str, Any]:
+    """Inspect a single git repository in read-only mode (no network access)."""
+    branch_ok, branch_out, _ = _run_git_readonly(repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"])
+    rev_ok, rev_out, _ = _run_git_readonly(repo_dir, ["rev-parse", "--short=8", "HEAD"])
+    status_ok, status_out, _ = _run_git_readonly(repo_dir, ["status", "--porcelain"], strip=False)
+    log_ok, log_out, _ = _run_git_readonly(repo_dir, ["log", "-1", "--format=%s%x1f%cI"])
+
+    branch = branch_out if (branch_ok and branch_out) else "unknown"
+    branch_rev = rev_out if (rev_ok and rev_out) else "—"
+    is_detached = branch == "HEAD"
+
+    origin_synced = False
+    if not is_detached and branch != "unknown" and branch_rev != "—":
+        orig_ok, orig_out, _ = _run_git_readonly(
+            repo_dir, ["rev-parse", "--short=8", f"refs/remotes/origin/{branch}"]
+        )
+        if orig_ok and orig_out:
+            origin_synced = orig_out == branch_rev
+
+    main_rev = "—"
+    main_synced = False
+    m_ok, m_out, _ = _run_git_readonly(repo_dir, ["rev-parse", "--short=8", "refs/heads/main"])
+    if not (m_ok and m_out):
+        m_ok, m_out, _ = _run_git_readonly(repo_dir, ["rev-parse", "--short=8", "refs/remotes/origin/main"])
+    if m_ok and m_out:
+        main_rev = m_out
+        main_synced = branch_rev != "—" and main_rev == branch_rev
+
+    porcelain_lines = [ln for ln in status_out.splitlines() if ln.strip()] if (status_ok and status_out) else []
+    has_conflict = any(_PMO_GIT_CONFLICT_LINE_RE.match(ln) for ln in porcelain_lines)
+    if has_conflict:
+        tree_state = "conflict"
+    elif porcelain_lines:
+        tree_state = "dirty"
+    elif is_detached:
+        tree_state = "detached"
+    else:
+        tree_state = "clean"
+
+    commit_subject = ""
+    commit_ts = ""
+    if log_ok and log_out:
+        parts = log_out.split("\x1f", 1)
+        commit_subject = parts[0].strip()
+        if len(parts) > 1:
+            commit_ts = parts[1].strip()
+
+    eff_url = url
+    if not eff_url:
+        u_ok, u_out, _ = _run_git_readonly(repo_dir, ["remote", "get-url", "origin"])
+        if u_ok and u_out:
+            eff_url = u_out
+
+    note_parts: List[str] = []
+    if tree_state == "dirty":
+        note_parts.append(f"미커밋 {len(porcelain_lines)}건")
+    elif tree_state == "conflict":
+        note_parts.append(f"충돌 {len(porcelain_lines)}건")
+    elif tree_state == "detached":
+        note_parts.append("detached HEAD")
+    if commit_subject:
+        note_parts.append(commit_subject[:90])
+
+    return {
+        "group": group,
+        "included_in_main": bool(included_in_main),
+        "name": name,
+        "url": eff_url,
+        "branch": branch,
+        "branch_rev": branch_rev,
+        "origin_synced": bool(origin_synced),
+        "main_rev": main_rev,
+        "main_synced": bool(main_synced),
+        "tree_state": tree_state,
+        "dirty_count": len(porcelain_lines),
+        "changed_preview": porcelain_lines[:PMO_GIT_MAX_PREVIEW_LINES],
+        "commit_subject": commit_subject,
+        "commit_ts": commit_ts,
+        "note": " · ".join(note_parts) if note_parts else "clean",
+    }
+
+
+def collect_pmo_git_status(
+    repo_root: pathlib.Path,
+    refresh_trigger: str = "pmo_snapshot",
+    *,
+    max_submodules: int = PMO_GIT_MAX_SUBMODULES_DEFAULT,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Collect read-only Git status across `. (super)` and `.gitmodules` submodules (HRN-REQ-043).
+
+    Uses `git --no-optional-locks` with timeout and zero network fetch.
+    Returns the exact JSON schema consumed by the observation board.
+    """
+    resolved = pathlib.Path(repo_root).expanduser().resolve()
+    super_git_dir = _resolve_git_dir(resolved)
+    if super_git_dir is None:
+        raise ValueError(f"not_a_git_repository:{resolved}")
+
+    fp = compute_git_commit_fingerprint(resolved, max_submodules=max_submodules)
+    repos: List[Dict[str, Any]] = [
+        _inspect_single_git_repo(
+            resolved,
+            group="Super",
+            included_in_main=True,
+            name=". (super)",
+            url="",
+        )
+    ]
+
+    non_app_idx = 1
+    app_idx = 1
+    for sub in _parse_gitmodules(resolved)[:max_submodules]:
+        norm_rel = sub["path"].replace("\\", "/")
+        sub_dir = resolved / norm_rel
+        if _resolve_git_dir(sub_dir) is None:
+            continue
+        is_app_excluded = bool(_PMO_GIT_EXCLUDED_SUBMODULE_RE.search(norm_rel))
+        if is_app_excluded:
+            group = f"앱 {app_idx} (제외)"
+            app_idx += 1
+        else:
+            group = f"서브 {non_app_idx}"
+            non_app_idx += 1
+        repos.append(
+            _inspect_single_git_repo(
+                sub_dir,
+                group=group,
+                included_in_main=not is_app_excluded,
+                name=norm_rel,
+                url=sub.get("url", ""),
+            )
+        )
+
+    total = len(repos)
+    clean_count = sum(1 for r in repos if r["tree_state"] == "clean")
+    dirty_count = sum(1 for r in repos if r["tree_state"] in {"dirty", "conflict"})
+    origin_synced_count = sum(1 for r in repos if r["origin_synced"])
+    active_branch = repos[0]["branch"] if repos else "unknown"
+
+    now_dt = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    checked_at_utc = now_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    checked_at_kst = _format_kst_timestamp(now_dt)
+
+    overall_summary = (
+        f"총 {total}개 리포지토리 · clean {clean_count}/{total} · "
+        f"미커밋/이상 {dirty_count}건 · origin 일치 {origin_synced_count}/{total}"
+    )
+
+    return {
+        "schema_version": "1.0",
+        "repo_root": str(resolved),
+        "checked_at": checked_at_kst,
+        "checked_at_utc": checked_at_utc,
+        "commit_fingerprint": fp["fingerprint"],
+        "head_count": int(fp["head_count"]),
+        "refresh_trigger": str(refresh_trigger or "pmo_snapshot"),
+        "active_branch": active_branch,
+        "overall_summary": overall_summary,
+        "repositories": repos,
+    }
+
+
+def write_pmo_git_status_atomic(config_dir: pathlib.Path, payload: Dict[str, Any]) -> pathlib.Path:
+    """Atomically write `<config_dir>/pmo-git-status.json` with symlink defense, fsync, and os.replace."""
+    cfg_abs = _anchor_heartbeat_dir(pathlib.Path(config_dir))
+    _validate_non_symlink_dir_chain(cfg_abs, must_exist=False)
+    cfg_abs.mkdir(parents=True, exist_ok=True)
+    _validate_non_symlink_dir_chain(cfg_abs, must_exist=True)
+
+    target = cfg_abs / PMO_GIT_STATUS_FILENAME
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (dlc._is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode)):
+        raise PmoSymlinkError("symlinked_git_status_path_forbidden")
+
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    _atomic_write_text_strict(target, serialized)
+    return target
+
+
+def _resolve_git_config_dir(
+    config_dir: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> pathlib.Path:
+    """Resolve PMO git-status config directory (`--config-dir` > `HARNESS_CONFIG_DIR` > `~/.config/ai-harness`)."""
+    if config_dir is not None and str(config_dir).strip():
+        return pathlib.Path(str(config_dir).strip()).expanduser()
+    env_map = os.environ if env is None else env
+    cfg_env = str(env_map.get("HARNESS_CONFIG_DIR") or "").strip()
+    if cfg_env:
+        return pathlib.Path(cfg_env).expanduser()
+    return pathlib.Path.home() / ".config" / "ai-harness"
+
+
+def _read_existing_pmo_git_status(target: pathlib.Path, cfg_abs: pathlib.Path) -> Optional[Dict[str, Any]]:
+    try:
+        raw = dlc.read_regular_file_bytes_nonblocking(target, anchor_root=cfg_abs)
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def maybe_refresh_pmo_git_status_on_commit(
+    repo_root: pathlib.Path,
+    config_dir: pathlib.Path,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Commit-triggered read-only Git status updater (zero git subprocess on cache hit, HRN-REQ-043).
+
+    Refreshes `<config_dir>/pmo-git-status.json` ONLY when:
+    - `force=True` (`refresh_trigger="pmo_manual"`), OR
+    - `pmo-git-status.json` does not exist / is unreadable / belongs to another repo (`refresh_trigger="pmo_snapshot"`), OR
+    - `compute_git_commit_fingerprint(repo_root)` changed since the persisted snapshot (`refresh_trigger="pmo_commit_detected"`).
+
+    Never raises on missing/invalid repos or git errors (fail-safe for PMO daemon/tick cycles).
+    """
+    try:
+        cfg_abs = _anchor_heartbeat_dir(pathlib.Path(config_dir))
+        target = cfg_abs / PMO_GIT_STATUS_FILENAME
+    except Exception as exc:
+        return {
+            "ok": False,
+            "refreshed": False,
+            "reason": f"invalid_config_dir:{exc}",
+            "refresh_trigger": None,
+            "repo_root": str(repo_root),
+            "output_path": None,
+            "commit_fingerprint": None,
+            "head_count": 0,
+        }
+
+    try:
+        resolved_repo = pathlib.Path(repo_root).expanduser().resolve()
+    except OSError as exc:
+        return {
+            "ok": False,
+            "refreshed": False,
+            "reason": f"invalid_repo_root:{exc}",
+            "refresh_trigger": None,
+            "repo_root": str(repo_root),
+            "output_path": str(target),
+            "commit_fingerprint": None,
+            "head_count": 0,
+        }
+
+    fp = compute_git_commit_fingerprint(resolved_repo)
+    if not fp.get("ok") or not fp.get("fingerprint"):
+        return {
+            "ok": False,
+            "refreshed": False,
+            "reason": "not_a_git_repository",
+            "refresh_trigger": None,
+            "repo_root": str(resolved_repo),
+            "output_path": str(target),
+            "commit_fingerprint": None,
+            "head_count": 0,
+        }
+
+    cur_fp = str(fp["fingerprint"])
+    cache_key = (str(cfg_abs), str(resolved_repo))
+
+    prev_doc: Optional[Dict[str, Any]] = None
+    prev_fp_for_repo: Optional[str] = None
+    try:
+        st_target = os.lstat(target)
+        if not dlc._is_symlink_or_reparse_point(st_target) and stat.S_ISREG(st_target.st_mode):
+            cached_entry = _PMO_GIT_FINGERPRINT_CACHE.get(cache_key)
+            if (
+                not force
+                and cached_entry is not None
+                and cached_entry[0] == st_target.st_mtime_ns
+                and cached_entry[1] == st_target.st_size
+                and cached_entry[2] == cur_fp
+            ):
+                meta = cached_entry[3]
+                return {
+                    "ok": True,
+                    "refreshed": False,
+                    "reason": "commit_fingerprint_unchanged",
+                    "refresh_trigger": meta.get("refresh_trigger"),
+                    "repo_root": str(resolved_repo),
+                    "output_path": str(target),
+                    "commit_fingerprint": cur_fp,
+                    "head_count": int(fp["head_count"]),
+                    "repository_count": meta.get("repository_count", 0),
+                    "active_branch": meta.get("active_branch"),
+                    "checked_at": meta.get("checked_at"),
+                    "checked_at_utc": meta.get("checked_at_utc"),
+                    "overall_summary": meta.get("overall_summary"),
+                }
+
+            prev_doc = _read_existing_pmo_git_status(target, cfg_abs)
+            if prev_doc and isinstance(prev_doc.get("commit_fingerprint"), str):
+                prev_root_raw = str(prev_doc.get("repo_root") or "").strip()
+                same_repo = False
+                if prev_root_raw:
+                    try:
+                        same_repo = pathlib.Path(prev_root_raw).expanduser().resolve() == resolved_repo
+                    except OSError:
+                        same_repo = prev_root_raw == str(resolved_repo)
+                if same_repo:
+                    prev_fp_for_repo = prev_doc["commit_fingerprint"]
+                    if not force and prev_fp_for_repo == cur_fp:
+                        meta = {
+                            "refresh_trigger": prev_doc.get("refresh_trigger"),
+                            "repository_count": len(prev_doc.get("repositories") or []),
+                            "active_branch": prev_doc.get("active_branch"),
+                            "checked_at": prev_doc.get("checked_at"),
+                            "checked_at_utc": prev_doc.get("checked_at_utc"),
+                            "overall_summary": prev_doc.get("overall_summary"),
+                        }
+                        _PMO_GIT_FINGERPRINT_CACHE[cache_key] = (
+                            st_target.st_mtime_ns,
+                            st_target.st_size,
+                            cur_fp,
+                            meta,
+                        )
+                        return {
+                            "ok": True,
+                            "refreshed": False,
+                            "reason": "commit_fingerprint_unchanged",
+                            "refresh_trigger": meta["refresh_trigger"],
+                            "repo_root": str(resolved_repo),
+                            "output_path": str(target),
+                            "commit_fingerprint": cur_fp,
+                            "head_count": int(fp["head_count"]),
+                            "repository_count": meta["repository_count"],
+                            "active_branch": meta["active_branch"],
+                            "checked_at": meta["checked_at"],
+                            "checked_at_utc": meta["checked_at_utc"],
+                            "overall_summary": meta["overall_summary"],
+                        }
+    except FileNotFoundError:
+        prev_doc = None
+    except Exception:
+        prev_doc = None
+
+    if force:
+        trigger = "pmo_manual"
+    elif prev_fp_for_repo is not None and prev_fp_for_repo != cur_fp:
+        trigger = "pmo_commit_detected"
+    else:
+        trigger = "pmo_snapshot"
+
+    try:
+        payload = collect_pmo_git_status(resolved_repo, refresh_trigger=trigger)
+        written_path = write_pmo_git_status_atomic(cfg_abs, payload)
+        try:
+            st_new = os.lstat(written_path)
+            _PMO_GIT_FINGERPRINT_CACHE[cache_key] = (
+                st_new.st_mtime_ns,
+                st_new.st_size,
+                str(payload["commit_fingerprint"]),
+                {
+                    "refresh_trigger": payload["refresh_trigger"],
+                    "repository_count": len(payload["repositories"]),
+                    "active_branch": payload["active_branch"],
+                    "checked_at": payload["checked_at"],
+                    "checked_at_utc": payload["checked_at_utc"],
+                    "overall_summary": payload["overall_summary"],
+                },
+            )
+        except OSError:
+            pass
+        return {
+            "ok": True,
+            "refreshed": True,
+            "reason": trigger,
+            "refresh_trigger": payload["refresh_trigger"],
+            "repo_root": payload["repo_root"],
+            "output_path": str(written_path),
+            "commit_fingerprint": payload["commit_fingerprint"],
+            "head_count": payload["head_count"],
+            "repository_count": len(payload["repositories"]),
+            "active_branch": payload["active_branch"],
+            "checked_at": payload["checked_at"],
+            "checked_at_utc": payload["checked_at_utc"],
+            "overall_summary": payload["overall_summary"],
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "refreshed": False,
+            "reason": f"git_status_refresh_failed:{exc}",
+            "refresh_trigger": trigger,
+            "repo_root": str(resolved_repo),
+            "output_path": str(target),
+            "commit_fingerprint": cur_fp,
+            "head_count": int(fp["head_count"]),
+        }
+
+
 def _run_daemon_loop(
     *,
     repo_root: pathlib.Path,
@@ -3543,6 +4139,10 @@ def _run_daemon_loop(
                 task_r=task_r,
                 write_pid=True,
             )
+            try:
+                maybe_refresh_pmo_git_status_on_commit(task_r, hb_dir, force=False)
+            except Exception:
+                pass
 
         try:
             while True:
@@ -3573,6 +4173,10 @@ def _run_daemon_loop(
                         task_r=task_r,
                         write_pid=False,
                     )
+                    try:
+                        maybe_refresh_pmo_git_status_on_commit(task_r, hb_dir, force=False)
+                    except Exception:
+                        pass
                 if once or stop_event.is_set():
                     clean_stop = True
                     break
@@ -3666,6 +4270,11 @@ def _build_cli_parser(use_structured_json: bool) -> argparse.ArgumentParser:
     p_ho.add_argument("--lease-id", default="")
     p_ho.add_argument("--no-tick", action="store_true")
 
+    p_gs = sub.add_parser("git-sync")
+    p_gs.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT))
+    p_gs.add_argument("--config-dir", default=None)
+    p_gs.add_argument("--force", action="store_true")
+
     return parser
 
 
@@ -3745,8 +4354,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
         else:
             disp_res = []
+        try:
+            maybe_refresh_pmo_git_status_on_commit(task_r, _resolve_git_config_dir(), force=False)
+        except Exception:
+            pass
         print(json.dumps({"ok": True, "inbox": inbox_res, "dispatched": disp_res}, indent=2))
         return 0
+    if args.cmd == "git-sync":
+        cfg_dir = _resolve_git_config_dir(args.config_dir)
+        res = maybe_refresh_pmo_git_status_on_commit(
+            pathlib.Path(args.repo_root),
+            cfg_dir,
+            force=bool(args.force),
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
     if args.cmd == "recover":
         act = recover_task(
             pathlib.Path(args.task_root), pathlib.Path(args.repo_root), args.task_id,
