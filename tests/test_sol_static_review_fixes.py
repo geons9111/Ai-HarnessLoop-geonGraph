@@ -234,11 +234,10 @@ class TestSolStaticReviewFixes(unittest.TestCase):
                 holder.wait(timeout=10)
 
         # 3. _resolve_isolation_driver enforces adapter runtime policy strictly
-        self.assertEqual(pmo._resolve_isolation_driver(REPO_ROOT, "auto", adapter_id="gcu3"), "bwrap")
         self.assertEqual(pmo._resolve_isolation_driver(REPO_ROOT, "auto", adapter_id="linux-vm"), "bwrap")
         self.assertEqual(pmo._resolve_isolation_driver(REPO_ROOT, "auto", adapter_id="windows"), "mock-strict")
         with self.assertRaises(ValueError):
-            pmo._resolve_isolation_driver(REPO_ROOT, "mock-strict", adapter_id="gcu3")
+            pmo._resolve_isolation_driver(REPO_ROOT, "mock-strict", adapter_id="linux-vm")
         with self.assertRaises(FileNotFoundError):
             pmo._resolve_isolation_driver(REPO_ROOT, "auto", adapter_id="missing_adapter_xyz")
 
@@ -248,7 +247,7 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         st_p = pos_root / ".agents" / ".tasks" / "HRN-20261206-001" / "status.yml"
         st_before_bytes = st_p.read_bytes()
         with self.assertRaises(ValueError):
-            pmo.dispatch_reserved(pos_root, REPO_ROOT, "HRN-20261206-001", isolation_driver="mock-strict", adapter_id="gcu3")
+            pmo.dispatch_reserved(pos_root, REPO_ROOT, "HRN-20261206-001", isolation_driver="mock-strict", adapter_id="linux-vm")
         self.assertEqual(st_p.read_bytes(), st_before_bytes)
         with self.assertRaises(FileNotFoundError):
             pmo.dispatch_reserved(pos_root, REPO_ROOT, "HRN-20261206-001", isolation_driver="auto", adapter_id="missing_adapter_xyz")
@@ -726,7 +725,7 @@ class TestSolStaticReviewFixes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bwrap_required"):
             pmo.main([
                 "tick", "--repo-root", str(REPO_ROOT), "--task-root", str(task_root),
-                "--task-id", tid, "--adapter", "gcu3", "--isolation-driver", "mock-strict",
+                "--task-id", tid, "--adapter", "linux-vm", "--isolation-driver", "mock-strict",
             ])
         self.assertEqual((task_dir / "status.yml").read_bytes(), st_bytes_before)
         self.assertTrue(cmd_path.is_file())

@@ -18,13 +18,19 @@ import yaml
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 HOOKS_DIR = REPO_ROOT / "hooks"
-GCU3_ADAPTER_DIR = REPO_ROOT / "adapters" / "gcu3"
-for p in (SCRIPTS_DIR, HOOKS_DIR, GCU3_ADAPTER_DIR):
+for p in (SCRIPTS_DIR, HOOKS_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
 import boundary_runner as br  # noqa: E402
-import check_doxygen_exclusion as cde  # noqa: E402
+cde = None
+for _adp_chk in sorted((REPO_ROOT / "adapters").glob("*/check_doxygen_exclusion.py")):
+    _spec = importlib.util.spec_from_file_location("check_doxygen_exclusion", str(_adp_chk))
+    if _spec and _spec.loader:
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        cde = _mod
+        break
 import check_team_harness as cth  # noqa: E402
 import contract_validator as cv  # noqa: E402
 import jev_eval as jev  # noqa: E402
@@ -176,6 +182,7 @@ hf.write_text(yaml.safe_dump({{'schema_version':'1.0','task_id':os.environ['HARN
         p_g4 = subprocess.run([sys.executable, str(REPO_ROOT / ".githooks" / "pre-commit")], capture_output=True, text=True)
         self.assertEqual(p_g4.returncode, 0, msg=p_g4.stderr)
 
+    @unittest.skipIf(cde is None, "optional product adapter check_doxygen_exclusion not present in public core")
     def test_doxygen_exclusion_check_on_readonly_product_portal_and_synthetic_leak(self) -> None:
         """10.3: Real gcu3-platform copy (if present) contains zero HRN/harness leaks; synthetic leak triggers FAIL."""
         # Negative test with synthetic HRN-REQ-001 leak

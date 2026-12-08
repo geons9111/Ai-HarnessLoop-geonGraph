@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapter Separation Regression Suite — Generic AI Harness Loop Core + adapters/gcu3."""
+"""Adapter Separation Regression Suite — Generic AI Harness Loop Core + Custom Adapters."""
 from __future__ import annotations
 
 import importlib.machinery
@@ -39,7 +39,6 @@ class TestAdapterSeparation(unittest.TestCase):
         adapters = al.list_adapters(REPO_ROOT)
         expected_adapters = {
             "default": ("auto", "bwrap_if_available", "manual", "sh", "direct_path"),
-            "gcu3": ("linux", "bwrap_required", "systemd_user", "bash", "posix_symlink"),
             "linux-vm": ("linux", "bwrap_required", "systemd_user", "bash", "posix_symlink"),
             "wsl": ("wsl", "bwrap_if_available", "systemd_user_optional", "bash", "posix_symlink"),
             "windows": ("windows", "process_snapshot", "background_python", "powershell", "direct_path"),
@@ -72,9 +71,6 @@ class TestAdapterSeparation(unittest.TestCase):
             self.assertEqual(rt.get("daemon_manager"), exp_daemon, msg=f"{aid} runtime.daemon_manager")
             self.assertEqual(rt.get("shell"), exp_shell, msg=f"{aid} runtime.shell")
             self.assertEqual(rt.get("symlink_strategy"), exp_sym, msg=f"{aid} runtime.symlink_strategy")
-            if aid == "gcu3":
-                self.assertIn("00_", data_show["forbidden_product_prefixes"])
-                self.assertIn("adapters/gcu3/check_doxygen_exclusion.py", data_show["post_build_checks"])
 
     def test_gate4_custom_adapter_isolation_without_core_edits(self) -> None:
         g4 = _load_gate4()
@@ -82,11 +78,6 @@ class TestAdapterSeparation(unittest.TestCase):
         # Under default adapter, project-specific GCU3 prefixes are not blocked
         ok_def, reasons_def = g4.verify_gate4_commit(REPO_ROOT, staged_files=["00_custom/file.c"], adapter_id="default")
         self.assertTrue(ok_def, reasons_def)
-
-        # Under gcu3 adapter, 00_ prefix is blocked
-        ok_gcu3, reasons_gcu3 = g4.verify_gate4_commit(REPO_ROOT, staged_files=["00_custom/file.c"], adapter_id="gcu3")
-        self.assertFalse(ok_gcu3)
-        self.assertTrue(any("gate4_forbidden_product_path_staged:00_custom/file.c" in r for r in reasons_gcu3))
 
         # Verify a third temporary project adapter works via adapters/<id>/adapter.yml alone
         td = tempfile.TemporaryDirectory()
@@ -140,9 +131,6 @@ class TestAdapterSeparation(unittest.TestCase):
             "systemd/harness-pmo.service",
             "systemd/harness-board-watch.service",
             "systemd/harness-board-watch.timer",
-            "adapters/gcu3/adapter.yml",
-            "adapters/gcu3/check_doxygen_exclusion.py",
-            "adapters/gcu3/extract_vm_legacy_readonly.sh",
             "adapters/default/adapter.yml",
             "adapters/linux-vm/adapter.yml",
             "adapters/wsl/adapter.yml",
@@ -163,6 +151,10 @@ class TestAdapterSeparation(unittest.TestCase):
             "systemd/gcu3-board-watch.timer",
             "scripts/check_doxygen_exclusion.py",
             "scripts/extract_vm_legacy_readonly.sh",
+            "adapters/gcu3/adapter.yml",
+            "adapters/gcu3/check_doxygen_exclusion.py",
+            "adapters/gcu3/extract_vm_legacy_readonly.sh",
+            "adapters/gcu3/systemd.env.example",
         ]
         for rel in removed:
             self.assertFalse((REPO_ROOT / rel).exists(), msg=f"Legacy GCU3 core path still exists: {rel}")

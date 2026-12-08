@@ -113,13 +113,34 @@ class TestStep6CheckersGatesJevAndPm(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertEqual(ev_doc["overall_status"], "pass")
 
-        # Gate 4 blocks product files staged under gcu3 adapter & allows them under default generic adapter
+        # Gate 4 blocks product files staged under a custom product adapter & allows them under default generic adapter
         g4 = _load_gate4_module()
+        adp_repo = pathlib.Path(td.name) / "adp_repo"
+        for sub in ("README.md", "docs", "templates", "tools", "skills", "config", "adapters", "scripts"):
+            src = REPO_ROOT / sub
+            dst = adp_repo / sub
+            if src.is_dir():
+                shutil.copytree(src, dst)
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        cust_dir = adp_repo / "adapters" / "sample_product"
+        cust_dir.mkdir(parents=True, exist_ok=True)
+        (cust_dir / "adapter.yml").write_text(
+            yaml.safe_dump({
+                "schema_version": "1.0",
+                "adapter_id": "sample_product",
+                "display_name": "Sample Product",
+                "harness_rel": "90_common/devenv-ai-harness",
+                "forbidden_product_prefixes": ["80_product/"],
+            }, sort_keys=False),
+            encoding="utf-8",
+        )
         ok_clean, reasons_clean = g4.verify_gate4_commit(
-            REPO_ROOT, staged_files=["90_common/devenv-ai-harness/docs/tool-index.md"], adapter_id="gcu3"
+            adp_repo, staged_files=["90_common/devenv-ai-harness/docs/tool-index.md"], adapter_id="sample_product"
         )
         self.assertTrue(ok_clean, reasons_clean)
-        ok_bad, reasons_bad = g4.verify_gate4_commit(REPO_ROOT, staged_files=["80_product/forbidden.c"], adapter_id="gcu3")
+        ok_bad, reasons_bad = g4.verify_gate4_commit(adp_repo, staged_files=["80_product/forbidden.c"], adapter_id="sample_product")
         self.assertFalse(ok_bad)
         self.assertTrue(any("gate4_forbidden_product_path_staged" in r for r in reasons_bad))
         ok_def, reasons_def = g4.verify_gate4_commit(REPO_ROOT, staged_files=["80_product/forbidden.c"], adapter_id="default")

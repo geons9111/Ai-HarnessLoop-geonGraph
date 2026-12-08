@@ -28,7 +28,11 @@ from harness import (  # noqa: E402, F401
 
 def main(argv: Optional[List[str]] = None) -> int:
     arg_list = sys.argv[1:] if argv is None else list(argv)
-    if "--adapter" not in arg_list and not os.environ.get("HARNESS_ADAPTER"):
+    if (
+        "--adapter" not in arg_list
+        and not os.environ.get("HARNESS_ADAPTER")
+        and (SCRIPT_DIR.parent / "adapters" / "gcu3" / "adapter.yml").is_file()
+    ):
         arg_list = ["--adapter", "gcu3", *arg_list]
     return _harness_main(arg_list)
 
